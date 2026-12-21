@@ -1,0 +1,43 @@
+[versions]
+agp = "9.2.1"
+# AGP 9 compiles Kotlin itself, with the Kotlin Gradle plugin on the build classpath (2.2.10 by
+# default). Current Firebase libraries are built with Kotlin 2.4, which 2.2 can't read, so the root
+# build file raises it to this version. The Compose compiler plugin must match it.
+kotlin = "2.4.21"
+# Compose 1.13.x needs SDK platform 37.1 (aar-metadata minCompileMinorSdk=1).
+# This BOM (Compose 1.12.1) works with the installed platform 37.0.
+composeBom = "2026.09.00"
+activityCompose = "1.13.1"
+lifecycle = "2.11.1"
+coreKtx = "1.20.0"
+# Firebase on the free Spark plan, only for ringing (Cloud Messaging). Everything else is our server.
+firebaseBom = "35.3.0"
+# HTTP and WebSocket client for our Cloudflare server.
+okhttp = "5.5.1"
+# WebRTC build maintained by the LiveKit/flutter-webrtc folks; exposes the audio hooks we use.
+webrtc = "150.7871.10"
+coroutines = "1.10.2"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }
+androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
+androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
+firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+webrtc-android = { group = "io.github.webrtc-sdk", name = "android", version.ref = "webrtc" }
+kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutines" }
+junit = { group = "junit", name = "junit", version = "4.13.2" }
+# Unit tests run on the computer, where Android's org.json is only a stub.
+orgjson-tests = { group = "org.json", name = "json", version = "20261213" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

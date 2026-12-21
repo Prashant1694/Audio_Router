@@ -1,0 +1,4 @@
+<resources>
+    <!-- Window theme only; the UI itself is styled by Compose (ui/theme/Theme.kt). -->
+    <style name="Theme.AudioRouter" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

@@ -1,0 +1,17 @@
+{
+  "name": "audio-router-worker",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Cloudflare Worker for Audio Router: sign-in, people list, call setup (Durable Objects), FCM ring pushes and TURN credentials",
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "check": "wrangler deploy --dry-run --outdir dist",
+    "test": "node --test --import ./test/setup.js \"test/*.test.js\"",
+    "test:integration": "node test/integration.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.1"
+  }
+}

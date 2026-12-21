@@ -1,0 +1,31 @@
+name = "audio-router"
+main = "src/index.js"
+compatibility_date = "2026-12-17"
+workers_dev = true
+
+# Secrets are set with `npx wrangler secret put <NAME>`, never in this file:
+#   FIREBASE_SERVICE_ACCOUNT  the whole Firebase service-account JSON file (the project ID is read from it)
+#   TURN_KEY_ID               Cloudflare Realtime TURN key ID (optional, STUN only without it)
+#   TURN_KEY_API_TOKEN        Cloudflare Realtime TURN key API token (optional)
+#
+# Optional vars, only for local tests (the real services are used when they are unset):
+#   FCM_BASE_URL, OAUTH_TOKEN_URL, TURN_BASE_URL
+
+# Durable Objects (SQLite-backed, which the Workers Free plan includes).
+# DIRECTORY: one object with every user. CALLS: one object per call.
+[[durable_objects.bindings]]
+name = "DIRECTORY"
+class_name = "Directory"
+
+[[durable_objects.bindings]]
+name = "CALLS"
+class_name = "Call"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Directory", "Call"]
+
+# Workers Logs (free tier) for debugging in the dashboard. Authorization headers are
+# redacted by Cloudflare, and the Worker itself never logs tokens or secrets.
+[observability]
+enabled = true

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+# Never commit the Firebase service account key
+*firebase-adminsdk*.json
+service-account*.json

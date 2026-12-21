@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+.DS_Store
+
+# Your Firebase project's config, and above all its private service-account key (never commit that).
+app/google-services.json
+*firebase-adminsdk*.json
