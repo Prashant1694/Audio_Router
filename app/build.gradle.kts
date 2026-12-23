@@ -27,8 +27,8 @@ android {
         // Android 8.0+. Android 12+ uses the modern call-routing API, older versions the legacy one.
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.5.1"
 
         // Real phones only; leaves out the x86 emulator builds of WebRTC (~30 MB).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }

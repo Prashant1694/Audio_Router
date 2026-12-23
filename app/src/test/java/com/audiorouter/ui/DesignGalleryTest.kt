@@ -403,7 +403,34 @@ class DesignGalleryTest {
         CallTheme(appearance = Appearance(ColorChoice.OCEAN, DarkMode.DARK)) {
             HelpAlertScreen(
                 alert = HelpAlert(1, HelpAlert.Kind.CRASH, sendAt = SystemClock.elapsedRealtime() + 17_400L, countdownMs = 30_000L),
-                onOk = {}, onSendNow = {}, onTellOk = {}, onEmergencyCall = {},
+                onOk = {}, onSendNow = {}, onTellOk = {}, onText = {}, onEmergencyCall = {},
+            )
+        }
+    }
+
+    @Test
+    fun crashSentWithText() = shot("crash_sent_text") { SentAlert(sentTo = listOf("Meera Iyer", "Aarav Sharma")) }
+
+    @Test
+    fun crashTextOnly() = shot("crash_text_only") { SentAlert(sentTo = emptyList()) }
+
+    @Composable
+    private fun SentAlert(sentTo: List<String>) {
+        Graph.init(RuntimeEnvironment.getApplication())
+        CallTheme(appearance = Appearance(ColorChoice.OCEAN, DarkMode.DARK)) {
+            HelpAlertScreen(
+                alert = HelpAlert(
+                    2,
+                    HelpAlert.Kind.CRASH,
+                    sendAt = SystemClock.elapsedRealtime(),
+                    phase = HelpAlert.Phase.SENT,
+                    sentTo = sentTo,
+                    smsTo = listOf("+91 98765 43210"),
+                    smsText = "Help alert from Audio Router: you may have crashed.",
+                    withLocation = true,
+                    problem = if (sentTo.isEmpty()) "Nothing has gone out by itself." else null,
+                ),
+                onOk = {}, onSendNow = {}, onTellOk = {}, onText = {}, onEmergencyCall = {},
             )
         }
     }

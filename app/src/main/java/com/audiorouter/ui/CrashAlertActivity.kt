@@ -1,15 +1,18 @@
 package com.audiorouter.ui
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -80,6 +83,7 @@ import androidx.lifecycle.lifecycleScope
 import com.audiorouter.Graph
 import com.audiorouter.R
 import com.audiorouter.ride.HelpAlert
+import com.audiorouter.ride.Sms
 import com.audiorouter.ui.design.PulseRings
 import com.audiorouter.ui.design.Springs
 import com.audiorouter.ui.design.springClick
@@ -121,7 +125,8 @@ class CrashAlertActivity : ComponentActivity() {
                         alert = current,
                         onOk = { Graph.ride.cancelAlert() },
                         onSendNow = { Graph.ride.sendAlertNow() },
-                        onTellOk = { Graph.ride.tellOk() },
+                        onTellOk = { tellOk() },
+                        onText = { textHelp() },
                         onEmergencyCall = {
                             runCatching { startActivity(Intent(Intent.ACTION_DIAL, "tel:112".toUri())) }
                         },
@@ -141,14 +146,66 @@ class CrashAlertActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent) {
-        if (intent.getBooleanExtra(EXTRA_HELP, false)) {
-            intent.removeExtra(EXTRA_HELP)
-            Graph.ride.requestHelp()
+        when {
+            intent.getBooleanExtra(EXTRA_HELP, false) -> {
+                intent.removeExtra(EXTRA_HELP)
+                Graph.ride.requestHelp()
+            }
+            intent.getBooleanExtra(EXTRA_SEND_TEXT, false) -> {
+                intent.removeExtra(EXTRA_SEND_TEXT)
+                textHelp()
+            }
+            intent.getBooleanExtra(EXTRA_TELL_OK, false) -> {
+                intent.removeExtra(EXTRA_TELL_OK)
+                tellOk()
+            }
+        }
+    }
+
+    /** The help text, written out in the messaging app for numbers without the app. */
+    private fun textHelp() {
+        val (numbers, text) = Graph.ride.helpText() ?: return
+        openTexts(numbers, text) { opened -> if (opened) Graph.ride.markTexted() }
+    }
+
+    /** "I'm OK" to everyone the alert told: contacts by message, texted numbers from the messaging app. */
+    private fun tellOk() {
+        val ok = Graph.ride.okText()
+        if (ok == null) {
+            Graph.ride.tellOk()
+        } else {
+            openTexts(ok.first, ok.second) { Graph.ride.tellOk() }
+        }
+    }
+
+    /** The messaging app with [text] to [numbers]; on a locked phone, once it's unlocked. */
+    private fun openTexts(numbers: List<String>, text: String, then: (opened: Boolean) -> Unit) {
+        fun open() {
+            val opened = runCatching { startActivity(Sms.compose(numbers, text)) }.isSuccess
+            if (!opened) Toast.makeText(this, "No messaging app found", Toast.LENGTH_LONG).show()
+            then(opened)
+        }
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard?.isKeyguardLocked == true) {
+            keyguard.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() = open()
+
+                    override fun onDismissCancelled() = then(false)
+
+                    override fun onDismissError() = then(false)
+                },
+            )
+        } else {
+            open()
         }
     }
 
     companion object {
         private const val EXTRA_HELP = "help"
+        private const val EXTRA_SEND_TEXT = "send_text"
+        private const val EXTRA_TELL_OK = "tell_ok"
 
         /** Shows the alert in progress. */
         fun intent(context: Context): Intent =
@@ -157,6 +214,12 @@ class CrashAlertActivity : ComponentActivity() {
 
         /** "I need help": starts a short countdown and shows it. */
         fun helpIntent(context: Context): Intent = intent(context).putExtra(EXTRA_HELP, true).setAction("help")
+
+        /** "Text them": the help text in the messaging app (after unlocking). */
+        fun sendTextIntent(context: Context): Intent = intent(context).putExtra(EXTRA_SEND_TEXT, true).setAction("send_text")
+
+        /** "Tell them I'm OK", by text as well when the help text went out that way. */
+        fun tellOkIntent(context: Context): Intent = intent(context).putExtra(EXTRA_TELL_OK, true).setAction("tell_ok")
     }
 }
 
@@ -171,6 +234,7 @@ internal fun HelpAlertScreen(
     onOk: () -> Unit,
     onSendNow: () -> Unit,
     onTellOk: () -> Unit,
+    onText: () -> Unit,
     onEmergencyCall: () -> Unit,
 ) {
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -268,51 +332,52 @@ internal fun HelpAlertScreen(
                     Spacer(Modifier.weight(1f))
                 }
                 HelpAlert.Phase.SENT -> {
-                    val told = alert.sentTo + alert.smsTo
+                    val told = alert.sentTo
+                    // Numbers without the app: their text waits in the messaging app for a tap on Send.
+                    val texts = if (alert.smsText != null) alert.smsTo else emptyList()
                     if (alert.kind == HelpAlert.Kind.TEST) {
                         Title("Test finished")
-                        Body(
-                            if (told.isEmpty()) {
-                                "Nothing was sent. No one would get a real alert yet: open a contact and turn on \"Tell them if I crash\"."
-                            } else {
-                                "Nothing was sent. A real alert would go to ${told.joinToString(", ")}" +
-                                    if (alert.withLocation) ", with your location." else ". Your location wasn't found: allow location for ride mode."
-                            },
-                        )
+                        Body(testText(alert))
                     } else {
-                        Title(if (told.isEmpty()) "No one could be told" else "Help alert sent")
-                        Body(
-                            if (told.isEmpty()) {
-                                alert.problem ?: "Call for help."
-                            } else {
-                                "Sent to ${told.joinToString(", ")}" + if (alert.withLocation) ", with your location." else ", without your location."
+                        Title(
+                            when {
+                                told.isNotEmpty() -> "Help alert sent"
+                                texts.isNotEmpty() -> "Send your help text"
+                                else -> "No one could be told"
                             },
                         )
+                        Body(
+                            when {
+                                told.isNotEmpty() -> "Sent to ${told.joinToString(", ")}" + if (alert.withLocation) ", with your location." else ", without your location."
+                                texts.isNotEmpty() -> "No one with the app gets your alerts, so nothing has gone out by itself."
+                                else -> alert.problem ?: "Call for help."
+                            },
+                        )
+                        if (texts.isNotEmpty()) {
+                            Body(
+                                if (alert.smsOpened) {
+                                    "Your text to ${texts.joinToString(", ")} was opened in your messaging app. Check that it was sent."
+                                } else {
+                                    "A text with where you are is ready for ${texts.joinToString(", ")}: tap Text emergency numbers, then Send."
+                                },
+                            )
+                        }
                         if (told.isNotEmpty()) Body("Calls from them will be answered by themselves.")
                     }
                     Spacer(Modifier.weight(1f))
-                    if (alert.kind != HelpAlert.Kind.TEST && told.isNotEmpty()) {
-                        BigWhiteButton("I'm OK: tell them", ink = top, height = 64.dp, fontSize = 20.sp, onClick = onTellOk)
-                    }
                     if (alert.kind != HelpAlert.Kind.TEST) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 56.dp)
-                                .springClick(
-                                    pressed = 0.96f,
-                                    surface = Modifier
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.16f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape),
-                                    onClick = onEmergencyCall,
-                                ),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(painterResource(R.drawable.ic_call), contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            Text("Emergency call (112)", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        // With no one told by the app, the text is the main thing left to do.
+                        val textFirst = told.isEmpty() && texts.isNotEmpty() && !alert.smsOpened
+                        if (textFirst) {
+                            BigWhiteButton("Text emergency numbers", ink = top, height = 64.dp, fontSize = 20.sp, onClick = onText)
                         }
+                        if (told.isNotEmpty() || alert.smsOpened) {
+                            BigWhiteButton("I'm OK: tell them", ink = top, height = 64.dp, fontSize = 20.sp, onClick = onTellOk)
+                        }
+                        if (texts.isNotEmpty() && !textFirst) {
+                            AlertPill(R.drawable.ic_chat, if (alert.smsOpened) "Text them again" else "Text emergency numbers", onText)
+                        }
+                        AlertPill(R.drawable.ic_call, "Emergency call (112)", onEmergencyCall)
                     }
                     TextButton(onClick = onOk) { Text("Close", color = Color.White) }
                 }
@@ -392,12 +457,53 @@ private fun Body(text: String) {
     Text(text, color = Color.White, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
 }
 
+/** A quieter action on the alert: a white-rimmed glass pill. */
+@Composable
+private fun AlertPill(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .springClick(
+                pressed = 0.96f,
+                surface = Modifier
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                onClick = onClick,
+            ),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        Text(text, color = Color.White, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/** What a real alert would have done, after a test. */
+private fun testText(alert: HelpAlert): String {
+    val told = alert.sentTo
+    val texts = alert.smsTo
+    if (told.isEmpty() && texts.isEmpty()) {
+        return "Nothing was sent. No one would get a real alert yet: open a contact and turn on \"Tell them if I crash\"."
+    }
+    return buildString {
+        append("Nothing was sent.")
+        if (told.isNotEmpty()) append(" A real alert would go to ${told.joinToString(", ")}.")
+        if (texts.isNotEmpty()) append(" A text for ${texts.joinToString(", ")} would be ready in your messaging app: one tap on Send.")
+        append(if (alert.withLocation) " Your location was found." else " Your location wasn't found: allow location for ride mode.")
+    }
+}
+
 private fun countdownText(kind: HelpAlert.Kind, recipients: List<String>?, sms: List<String>): String {
-    val who = (recipients.orEmpty() + sms).joinToString(", ")
+    val who = recipients.orEmpty().joinToString(", ")
+    val numbers = sms.joinToString(", ")
     return when {
         kind == HelpAlert.Kind.TEST -> "This is only a test: nothing will be sent."
         recipients == null -> "Your help alert goes out unless you tap I'm OK."
-        who.isEmpty() -> "No one is set to get your help alerts. Open a contact and turn on \"Tell them if I crash\"."
-        else -> "Your help alert goes to $who, with your location."
+        who.isEmpty() && numbers.isEmpty() -> "No one is set to get your help alerts. Open a contact and turn on \"Tell them if I crash\"."
+        who.isEmpty() -> "Then a text with your location will be ready to send to $numbers."
+        numbers.isEmpty() -> "Your help alert goes to $who, with your location."
+        else -> "Your help alert goes to $who, with your location. A text for $numbers will be ready to send."
     }
 }

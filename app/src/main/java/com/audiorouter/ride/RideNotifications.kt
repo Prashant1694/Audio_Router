@@ -160,12 +160,19 @@ object RideNotifications {
         // Stops the alarm: an update would keep the insistent sound going.
         manager.cancel(ALERT_ID)
         val sent = alert.phase == HelpAlert.Phase.SENT
-        val told = (alert.sentTo + alert.smsTo).joinToString(", ")
+        val told = alert.sentTo.joinToString(", ")
+        // Numbers without the app: their text waits in the messaging app for a tap on Send.
+        val texts = if (alert.smsText != null) alert.smsTo else emptyList()
         val text = when {
             !sent -> "Getting your location…"
-            alert.kind == HelpAlert.Kind.TEST -> "Test finished: nothing was sent." + if (told.isNotEmpty()) " It would go to $told." else ""
+            alert.kind == HelpAlert.Kind.TEST -> "Test finished: nothing was sent." +
+                (if (told.isNotEmpty()) " It would go to $told." else "") +
+                (if (alert.smsTo.isNotEmpty()) " A text for ${alert.smsTo.joinToString(", ")} would be ready to send." else "")
+            told.isEmpty() && texts.isNotEmpty() ->
+                if (alert.smsOpened) "Your help text was opened in your messaging app. Check that it was sent." else "Your help text is ready: tap Text them, then Send."
             told.isEmpty() -> alert.problem ?: "No one could be told. Call for help."
-            else -> "Sent to $told" + if (alert.withLocation) ", with your location." else ", without a location."
+            else -> "Sent to $told" + (if (alert.withLocation) ", with your location." else ", without a location.") +
+                (if (texts.isNotEmpty() && !alert.smsOpened) " Your text for your emergency numbers is ready to send." else "")
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_ALERT_STATUS)
             .setSmallIcon(R.drawable.ic_stat_sos)
@@ -173,6 +180,7 @@ object RideNotifications {
                 when {
                     !sent -> "Sending your help alert…"
                     alert.kind == HelpAlert.Kind.TEST -> "Test finished"
+                    told.isEmpty() && texts.isNotEmpty() -> "Send your help text"
                     else -> "Help alert sent"
                 },
             )
@@ -184,8 +192,19 @@ object RideNotifications {
             .setOngoing(!sent)
             .setContentIntent(screen)
         if (sent) {
-            if (alert.kind != HelpAlert.Kind.TEST && told.isNotEmpty()) {
-                builder.addAction(R.drawable.ic_check, "Tell them I'm OK", action(39, RideActionReceiver.ACTION_TELL_OK))
+            if (alert.kind != HelpAlert.Kind.TEST && texts.isNotEmpty()) {
+                // The messaging app opens from the alert screen (it unlocks the phone first).
+                val compose = PendingIntent.getActivity(context, 42, CrashAlertActivity.sendTextIntent(context), FLAGS)
+                builder.addAction(R.drawable.ic_chat, if (alert.smsOpened) "Text again" else "Text them", compose)
+            }
+            if (alert.kind != HelpAlert.Kind.TEST && (told.isNotEmpty() || alert.smsOpened)) {
+                // Texted numbers are told from the messaging app too, so then it goes by the screen.
+                val ok = if (alert.smsOpened) {
+                    PendingIntent.getActivity(context, 41, CrashAlertActivity.tellOkIntent(context), FLAGS)
+                } else {
+                    action(39, RideActionReceiver.ACTION_TELL_OK)
+                }
+                builder.addAction(R.drawable.ic_check, "Tell them I'm OK", ok)
             }
             builder.addAction(R.drawable.ic_close, "Close", action(40, RideActionReceiver.ACTION_IM_OK))
         }

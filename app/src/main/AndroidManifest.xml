@@ -40,8 +40,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
-    <!-- Help alerts can also go out as text messages, to people without the app. Only if you turn it on. -->
-    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- No SEND_SMS on purpose: Play Protect refused to install 0.5.0, which asked for it.
+         Help-alert texts open in the phone's messaging app instead (see ride/Sms.kt). -->
 
     <uses-feature
         android:name="android.hardware.microphone"

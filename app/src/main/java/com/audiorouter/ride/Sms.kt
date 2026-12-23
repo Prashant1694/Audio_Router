@@ -1,44 +1,27 @@
 package com.audiorouter.ride
 
-import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.telephony.SmsManager
-import android.util.Log
-import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 
-/** Text messages (SMS) for help alerts, to people who don't have the app. Uses the phone plan. */
+/**
+ * Text messages (SMS) for help alerts, to people who don't have the app. The phone's own
+ * messaging app sends them, after one tap on Send. The app doesn't ask for SEND_SMS to do it by
+ * itself: Play Protect refused to install 0.5.0, which did, and that is the likely reason.
+ */
 object Sms {
     /** The phone can send text messages at all (has a mobile radio). */
     fun available(context: Context): Boolean =
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
 
-    fun allowed(context: Context): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
-
-    /** Sends [text] to each of [numbers]. Returns the numbers the phone accepted it for. */
-    @SuppressLint("MissingPermission") // checked in allowed()
-    fun send(context: Context, numbers: List<String>, text: String): List<String> {
-        if (numbers.isEmpty() || !available(context) || !allowed(context)) return emptyList()
-        val manager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.getSystemService(SmsManager::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            SmsManager.getDefault()
-        } ?: return emptyList()
-        return numbers.filter { number ->
-            runCatching {
-                val parts = manager.divideMessage(text)
-                if (parts.size <= 1) {
-                    manager.sendTextMessage(number, null, text, null, null)
-                } else {
-                    manager.sendMultipartTextMessage(number, null, parts, null, null)
-                }
-            }.onFailure { Log.w(TAG, "Couldn't text a help alert", it) }.isSuccess
-        }
+    /** The messaging app, with [text] written out to [numbers], ready to send. */
+    fun compose(numbers: List<String>, text: String): Intent {
+        // Samsung's messaging app splits recipients at commas, the others at semicolons.
+        val separator = if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) "," else ";"
+        return Intent(Intent.ACTION_SENDTO, "smsto:${numbers.joinToString(separator)}".toUri())
+            .putExtra("sms_body", text)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-
-    private const val TAG = "AudioRouter"
 }

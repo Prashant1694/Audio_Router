@@ -88,7 +88,7 @@ The **Ride** tab. Tap **Start**, or let it start when the helmet connects (**Whe
   - an incoming call: press once to answer, twice or hold to decline;
   - after a message is read aloud: press once to reply by voice, once more to send the reply, twice or hold to cancel it.
   - For the button to answer calls, start ride mode from the app (Android allows the mic in the background only then).
-- **If you crash:** crash detection watches for a hard impact while riding followed by stillness. A loud countdown (30 s by default) gives you time to tap **I'm OK**. Otherwise your **help contacts** get a message with your location and an alarm on their phone; optionally also a text message (SMS) to phone numbers you choose, from your phone plan. **I need help** on the Ride tab sends the same alert by hand, after 5 seconds.
+- **If you crash:** crash detection watches for a hard impact while riding followed by stillness. A loud countdown (30 s by default) gives you time to tap **I'm OK**. Otherwise your **help contacts** get a message with your location and an alarm on their phone; optionally also a text message (SMS) with your location for phone numbers you choose: it opens ready in your messaging app, and you (or someone with you) tap **Send**. **I need help** on the Ride tab sends the same alert by hand, after 5 seconds.
 - **When you arrive:** save places (Home, Work…). A ride that ends within 250 m of one tells your **arrival contacts** "Reached Home safely", with the place's name, not where it is.
 - **"Riding" next to your name** on your contacts' phones, so they know why you don't pick up.
 - The **Ride log** on the Ride tab shows what ride mode did and why; tap **Copy** to share it.
@@ -217,6 +217,7 @@ The split only has to work on the phone the helmet is paired with. The people at
 ## Known limits
 
 - Everyone needs this app, on Android. There is no iPhone version.
+- Help-alert text messages (SMS) don't go out by themselves: the alert opens your messaging app with the text written and you tap **Send** (unlocking the phone first). The app doesn't ask for permission to send texts itself, because Play Protect refused to install a version that did. Contacts who have the app are alerted automatically, but that needs an internet connection: without one, the alert waits until the phone is back online.
 - The helmet's button can answer and decline calls in ride mode, but it can't hang up: during a call Android sends the button to the phone's own calling system, which this app deliberately doesn't use, because it would take over the audio routing. Hang up on the phone or the notification.
 - Group calls and rides: up to 6 people at once. Every phone sends its voice to every other one, which uses more data and battery than a call.
 - One server holds up to 500 people.

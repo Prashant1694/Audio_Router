@@ -134,7 +134,6 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
     }
     val hasLocation = remember(permissionsTick) { Locator.hasPermission(context) }
     val hasBluetooth = remember(permissionsTick) { Helmets.canList(context) }
-    val hasSms = remember(permissionsTick) { Sms.allowed(context) }
     val hasNotifications = remember(permissionsTick) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || context.isGranted(Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -445,15 +444,14 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
                 if (Sms.available(context)) {
                     ToggleRow(
                         icon = R.drawable.ic_chat,
-                        title = "Also send a text message (SMS)",
+                        title = "Also text people without the app",
                         subtitle = if (s.sosNumbers.isEmpty()) {
-                            "To people without the app. Uses your phone plan."
+                            "After an alert, a text with where you are is ready in your messaging app: one tap on Send. Uses your phone plan."
                         } else {
-                            s.sosNumbers.joinToString() + ". Uses your phone plan."
+                            s.sosNumbers.joinToString() + ". Ready in your messaging app after an alert: one tap on Send."
                         },
-                        checked = s.sosSms && hasSms,
+                        checked = s.sosSms,
                         onChange = { v ->
-                            if (v && !hasSms) permissions.launch(arrayOf(Manifest.permission.SEND_SMS))
                             update { it.copy(sosSms = v) }
                             if (v && s.sosNumbers.isEmpty()) dialog = "numbers"
                         },

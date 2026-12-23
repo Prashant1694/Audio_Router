@@ -69,8 +69,12 @@ data class HelpAlert(
     /** Names and uids of the contacts it was sent to. */
     val sentTo: List<String> = emptyList(),
     val sentUids: List<String> = emptyList(),
-    /** Phone numbers it was texted to. */
+    /** Phone numbers without the app: [smsText] is ready for them, sent from the messaging app. */
     val smsTo: List<String> = emptyList(),
+    /** The text for [smsTo], with where you are (null in a test). */
+    val smsText: String? = null,
+    /** The text was opened in the messaging app (whether Send was tapped there, the app can't know). */
+    val smsOpened: Boolean = false,
     val withLocation: Boolean = false,
     /** When it went out (elapsed realtime). */
     val sentAt: Long? = null,
@@ -501,17 +505,43 @@ class RideManager(private val app: Application) {
         alertJob = scope.launch { send(a.id) }
     }
 
-    /** After a sent alert: "I'm OK now" to everyone it told, then closes it. */
+    /**
+     * After a sent alert: "I'm OK now" to the contacts it told, then closes it. Numbers that got
+     * the text are told from the messaging app, with [okText], before this.
+     */
     fun tellOk() {
         val a = _alert.value ?: return
         if (a.phase != HelpAlert.Phase.SENT) return
         if (a.kind != HelpAlert.Kind.TEST) {
             a.sentUids.forEach { Graph.chats.sendText(it, OK_TEXT) }
             Graph.chats.flushOutbox()
-            if (a.smsTo.isNotEmpty()) Sms.send(app, a.smsTo, OK_TEXT)
-            log("Told ${a.sentTo.size + a.smsTo.size} that you're OK")
+            log("Told ${a.sentTo.size} that you're OK")
         }
         cancelAlert()
+    }
+
+    /** The help text for the messaging app: (numbers, text), or null if there's none. */
+    fun helpText(): Pair<List<String>, String>? {
+        val a = _alert.value ?: return null
+        val text = a.smsText ?: return null
+        return if (a.smsTo.isEmpty()) null else a.smsTo to text
+    }
+
+    /** The help text was opened in the messaging app. */
+    fun markTexted() {
+        val a = _alert.value ?: return
+        if (a.smsOpened) return
+        val updated = a.copy(smsOpened = true)
+        _alert.value = updated
+        RideNotifications.showAlert(app, updated)
+        log("Help text opened in the messaging app, for ${a.smsTo.size} numbers")
+    }
+
+    /** "I'm OK" for the messaging app, if the help text was opened there: (numbers, text), or null. */
+    fun okText(): Pair<List<String>, String>? {
+        val a = _alert.value ?: return null
+        if (a.phase != HelpAlert.Phase.SENT || a.kind == HelpAlert.Kind.TEST || !a.smsOpened || a.smsTo.isEmpty()) return null
+        return a.smsTo to OK_TEXT
     }
 
     private suspend fun send(id: Long) {
@@ -547,19 +577,29 @@ class RideManager(private val app: Application) {
                 Graph.chats.sendSos(it.uid, text, fix?.lat, fix?.lng, fix?.accuracyM, if (a.kind == HelpAlert.Kind.CRASH) "crash" else "manual")
             }
             Graph.chats.flushOutbox()
-            val texted = if (s.sosSms && s.sosNumbers.isNotEmpty()) Sms.send(app, s.sosNumbers, smsText(text, fix)) else emptyList()
+            // Numbers without the app: the text is written out, for the messaging app to send.
+            val numbers = if (s.sosSms) s.sosNumbers else emptyList()
             result = a.copy(
                 phase = HelpAlert.Phase.SENT,
                 sentTo = contacts.map { it.name },
                 sentUids = contacts.map { it.uid },
-                smsTo = texted,
+                smsTo = numbers,
+                smsText = if (numbers.isEmpty()) null else smsText(text, fix),
                 withLocation = fix != null,
                 sentAt = SystemClock.elapsedRealtime(),
-                problem = noOneProblem(contacts, s) ?: if (s.sosSms && texted.size < s.sosNumbers.size) "Some text messages couldn't be sent." else null,
+                problem = noOneProblem(contacts, s) ?: if (contacts.isEmpty()) "Nothing has gone out by itself: send your text from your messaging app." else null,
             )
-            log("Help alert sent to ${contacts.size} contacts and ${texted.size} numbers" + if (fix == null) " (no location)" else "")
-            val told = names(result.sentTo + result.smsTo)
-            Graph.speaker.say(if (told.isEmpty()) "No one could be told. Call for help." else "Help alert sent to $told.", urgent = true)
+            log("Help alert sent to ${contacts.size} contacts" + (if (numbers.isNotEmpty()) ", a text ready for ${numbers.size} numbers" else "") + if (fix == null) " (no location)" else "")
+            val told = names(result.sentTo)
+            Graph.speaker.say(
+                when {
+                    told.isNotEmpty() && numbers.isNotEmpty() -> "Help alert sent to $told. Your text for your emergency numbers is ready to send."
+                    told.isNotEmpty() -> "Help alert sent to $told."
+                    numbers.isNotEmpty() -> "Your help text is ready. Tap Text emergency numbers, then Send."
+                    else -> "No one could be told. Call for help."
+                },
+                urgent = true,
+            )
         }
         if (_alert.value?.id == id) {
             _alert.value = result
