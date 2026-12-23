@@ -2,11 +2,26 @@
 
 export const ENC = new TextEncoder();
 
+// 3: contacts, messages, files, rooms and status. The app reads it from GET / and asks for a
+// redeploy when the server is older than it needs.
+export const SERVER_VERSION = 3;
+
 export const UID_RE = /^[A-Za-z0-9_-]{22}$/; // base64url of 16 random bytes
 export const SECRET_RE = /^[A-Za-z0-9_-]{43}$/; // base64url of 32 random bytes
 export const CALL_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+export const ROOM_ID_RE = CALL_ID_RE;
+export const MSG_ID_RE = /^[A-Za-z0-9_-]{16,32}$/; // chosen by the sending phone
+export const BLOB_ID_RE = UID_RE; // chosen by the server
+// A phone's public key for end-to-end encrypted messages: base64url of an X.509
+// SubjectPublicKeyInfo (P-256 is 91 bytes = 122 characters). The server only passes it on.
+export const KEY_RE = /^[A-Za-z0-9_-]{60,256}$/;
 export const MAX_NAME = 40; // code points
 export const MAX_PUSH_TOKEN = 4096;
+
+// Friend codes ("add me" codes): 8 characters without look-alikes (no 0/O, 1/I/L).
+export const CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+export const CODE_LENGTH = 8;
+export const CODE_RE = /^[2-9A-HJKMNP-Z]{8}$/;
 
 export const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -75,6 +90,29 @@ export function randomId(bytes) {
   return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
+// A random friend code. Bytes >= 248 are skipped so every symbol is equally likely.
+export function randomCode() {
+  let code = '';
+  while (code.length < CODE_LENGTH) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(16))) {
+      if (byte >= 248 || code.length >= CODE_LENGTH) continue;
+      code += CODE_ALPHABET[byte % CODE_ALPHABET.length];
+    }
+  }
+  return code;
+}
+
+// A code as typed or shared ("abcd-2345", "ABCD 2345", or a link ending in /add/ABCD2345).
+// Answers the 8-character code, or null if it can't be one.
+export function normalizeCode(value) {
+  if (typeof value !== 'string' || value.length > 512) return null;
+  let text = value.trim();
+  const link = /\/add\/([A-Za-z0-9 -]+)\/?(?:[?#].*)?$/.exec(text);
+  if (link) text = link[1];
+  const code = text.toUpperCase().replace(/[\s-]+/g, '');
+  return CODE_RE.test(code) ? code : null;
+}
+
 export async function sha256Hex(text) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', ENC.encode(text)));
   let hex = '';
@@ -131,4 +169,13 @@ export function directoryStub(env) {
 
 export function callStub(env, callId) {
   return env.CALLS.get(env.CALLS.idFromName(callId));
+}
+
+// Each person's inbox: messages and files waiting for their phone.
+export function inboxStub(env, uid) {
+  return env.INBOX.get(env.INBOX.idFromName(`inbox:${uid}`));
+}
+
+export function roomStub(env, roomId) {
+  return env.ROOMS.get(env.ROOMS.idFromName(`room:${roomId}`));
 }

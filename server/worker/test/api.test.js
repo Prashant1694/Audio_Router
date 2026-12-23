@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { call, directoryModule, registerUser, util, world, withClock } from './helpers.js';
+import { call, directoryModule, link, registerUser, util, world, withClock } from './helpers.js';
 
 const { env, upstream } = await world();
 
 test('GET / reports push and TURN configuration without auth', async () => {
   const res = await call(env, 'GET', '/');
   assert.equal(res.status, 200);
-  assert.deepEqual(res.body, { ok: true, service: 'audio-router', push: true, turn: true });
+  assert.deepEqual(res.body, { ok: true, service: 'audio-router', version: 3, push: true, turn: true });
   assert.equal(res.res.headers.get('Content-Type'), 'application/json; charset=utf-8');
 
   const { env: bare } = await world({ withPush: false, withTurn: false });
-  assert.deepEqual((await call(bare, 'GET', '/')).body, { ok: true, service: 'audio-router', push: false, turn: false });
+  assert.deepEqual((await call(bare, 'GET', '/')).body, { ok: true, service: 'audio-router', version: 3, push: false, turn: false });
   const broken = { ...bare, FIREBASE_SERVICE_ACCOUNT: '{"not":"a key"}' };
   assert.equal((await call(broken, 'GET', '/')).body.push, false);
   upstream.install();
@@ -48,7 +48,8 @@ test('register: needs the service account', async () => {
 test('register: answers uid, secret and the trimmed name', async () => {
   const res = await call(env, 'POST', '/v1/register', { body: { name: '  Asha  ' } });
   assert.equal(res.status, 200);
-  assert.deepEqual(Object.keys(res.body).sort(), ['name', 'secret', 'uid']);
+  assert.deepEqual(Object.keys(res.body).sort(), ['code', 'name', 'secret', 'uid']);
+  assert.match(res.body.code, util.CODE_RE);
   assert.match(res.body.uid, util.UID_RE);
   assert.match(res.body.secret, util.SECRET_RE);
   assert.equal(res.body.name, 'Asha');
@@ -134,11 +135,11 @@ test('POST /v1/me updates name and push token, always seen_at', async () => {
   await new Promise((r) => setTimeout(r, 5));
 
   const res = await call(env, 'POST', '/v1/me', { auth: user, body: {} });
-  assert.deepEqual(res.body, { uid: user.uid, name: 'Dee' });
+  assert.deepEqual(res.body, { uid: user.uid, name: 'Dee', code: user.code });
   assert.ok(sql.exec('SELECT seen_at FROM users WHERE uid = ?', user.uid).one().seen_at > seenBefore);
 
   const renamed = await call(env, 'POST', '/v1/me', { auth: user, body: { name: ' Deepa ', pushToken: 'tok-deepa' } });
-  assert.deepEqual(renamed.body, { uid: user.uid, name: 'Deepa' });
+  assert.deepEqual(renamed.body, { uid: user.uid, name: 'Deepa', code: user.code });
   const row = sql.exec('SELECT name, fcm_token FROM users WHERE uid = ?', user.uid).one();
   assert.deepEqual(row, { name: 'Deepa', fcm_token: 'tok-deepa' });
   assert.equal(upstream.fcm.at(-1).body.validate_only, true);
@@ -151,24 +152,29 @@ test('POST /v1/me updates name and push token, always seen_at', async () => {
   assert.deepEqual((await call(env, 'POST', '/v1/me', { auth: user, body: { name: null, pushToken: null } })).body, {
     uid: user.uid,
     name: 'Deepa',
+    code: user.code,
   });
   assert.equal(sql.exec('SELECT fcm_token FROM users WHERE uid = ?', user.uid).one().fcm_token, 'tok-deepa');
 });
 
-test('GET /v1/people: everyone but me, sorted case-insensitively, no secrets or tokens', async () => {
+test('GET /v1/people: my contacts, sorted case-insensitively, no secrets or tokens', async () => {
   const { env: fresh } = await world();
   const me = await registerUser(fresh, 'me');
   const names = ['bravo', 'Alpha', 'charlie', 'alpha', 'Échelle'];
   const users = [];
   for (const name of names) users.push(await registerUser(fresh, name, `tok-${users.length}`));
+  const stranger = await registerUser(fresh, 'stranger');
+  link(fresh, me, ...users);
   const res = await call(fresh, 'GET', '/v1/people', { auth: me });
+  assert.equal(res.body.code, me.code);
+  assert.ok(!res.body.people.some((p) => p.uid === stranger.uid), 'only contacts are listed');
   assert.equal(res.status, 200);
   assert.deepEqual(
     res.body.people.map((p) => p.name),
     ['Alpha', 'alpha', 'bravo', 'charlie', 'Échelle'],
   );
   for (const person of res.body.people) {
-    assert.deepEqual(Object.keys(person).sort(), ['name', 'seenAt', 'uid']);
+    assert.deepEqual(Object.keys(person).sort(), ['key', 'name', 'seenAt', 'status', 'statusAt', 'uid']);
     assert.equal(typeof person.seenAt, 'number');
   }
   assert.ok(!res.body.people.some((p) => p.uid === me.uid));
@@ -196,7 +202,7 @@ test('the Directory holds at most 500 users', async () => {
   const directory = fresh.DIRECTORY;
   const stub = directory.get(directory.idFromName('directory'));
   for (let i = 0; i < directoryModule.MAX_USERS - 1; i++) {
-    assert.deepEqual(await stub.register(util.randomId(16), `user ${i}`, '0'.repeat(64), null), { ok: true });
+    assert.equal((await stub.register(util.randomId(16), `user ${i}`, '0'.repeat(64), null)).ok, true);
   }
   assert.equal((await call(fresh, 'POST', '/v1/register', { body: { name: 'Number 500' } })).status, 200);
   const full = await call(fresh, 'POST', '/v1/register', { body: { name: 'Number 501' } });

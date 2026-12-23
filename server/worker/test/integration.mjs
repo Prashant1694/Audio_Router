@@ -171,9 +171,9 @@ function upgrade(pathname, headers = {}) {
   });
 }
 
-function openSocket(user, callId, after) {
+function openSocket(user, callId, after, kind = 'calls') {
   const query = after === undefined ? '' : `?after=${after}`;
-  const url = `${BASE.replace(/^http/, 'ws')}/v1/calls/${callId}/ws${query}`;
+  const url = `${BASE.replace(/^http/, 'ws')}/v1/${kind}/${callId}/ws${query}`;
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${user.uid}.${user.secret}` } });
     const conn = { ws, messages: [], raw: [], closed: null };
@@ -230,7 +230,7 @@ const view = (user, callId) => api('GET', `/v1/calls/${callId}`, { user });
 
 async function scenarios(upstream, upstreamUrl) {
   const health = await api('GET', '/');
-  check('health', () => assert.deepEqual(health.body, { ok: true, service: 'audio-router', push: true, turn: true }));
+  check('health', () => assert.deepEqual(health.body, { ok: true, service: 'audio-router', version: 3, push: true, turn: true }));
 
   // Sign-up
   const badName = await api('POST', '/v1/register', { body: { name: ' ' } });
@@ -256,6 +256,18 @@ async function scenarios(upstream, upstreamUrl) {
     assert.equal(upstream.oauth[0].claims.scope, 'https://www.googleapis.com/auth/firebase.messaging');
   });
 
+  // Contacts: Alice enters everyone's friend code.
+  for (const other of [bob, carol, dave, erin, fay]) {
+    const added = await api('POST', '/v1/contacts', { user: alice, body: { code: other.code } });
+    check(`add ${other.name}`, () => assert.deepEqual([added.status, added.body.added, added.body.person.uid], [200, true, other.uid]));
+  }
+  await waitFor('contact push to Bob', () => pushes(upstream, 'contact').some((m) => m.token === 'tok-bob'));
+  const bobsPeople = await api('GET', '/v1/people', { user: bob });
+  check('contacts both ways', () => {
+    assert.deepEqual(bobsPeople.body.people.map((p) => p.name), ['Alice']);
+    assert.equal(bobsPeople.body.code, bob.code);
+  });
+
   // Auth
   const noAuth = await api('GET', '/v1/people');
   const wrongSecret = await api('GET', '/v1/people', { user: { uid: alice.uid, secret: bob.secret } });
@@ -273,7 +285,7 @@ async function scenarios(upstream, upstreamUrl) {
     assert.ok(!people.text.includes('tok-'));
   });
   const renamed = await api('POST', '/v1/me', { user: bob, body: { name: 'Bobby' } });
-  check('me', () => assert.deepEqual(renamed.body, { uid: bob.uid, name: 'Bobby' }));
+  check('me', () => assert.deepEqual(renamed.body, { uid: bob.uid, name: 'Bobby', code: bob.code }));
   await api('POST', '/v1/me', { user: bob, body: { name: 'Bob' } });
 
   const ice = await api('GET', '/v1/ice', { user: alice });
@@ -306,6 +318,7 @@ async function scenarios(upstream, upstreamUrl) {
     assert.deepEqual(retry.body, main.body);
     assert.equal(pushes(upstream, 'ring', main.callId).length, 1);
   });
+  await api('POST', '/v1/contacts', { user: carol, body: { code: bob.code } }); // so the contact check passes
   const exists = await startCall(carol, bob, main.callId);
   check('call_exists', () => assert.deepEqual([exists.status, exists.body], [409, { error: 'call_exists' }]));
 
@@ -461,6 +474,54 @@ async function scenarios(upstream, upstreamUrl) {
     assert.equal(timeoutSocket.messages.at(-1).call.state, 'missed');
     assert.equal(timeoutSocket.closed.code, 1000);
   });
+
+  // ---- Messages and files (encrypted by the phones; opaque here)
+  const msgId = randomBytes(16).toString('base64url');
+  const sent = await api('POST', '/v1/messages', { user: alice, body: { to: bob.uid, id: msgId, kind: 'msg', body: 'sealed' } });
+  check('message stored and pushed', () => assert.deepEqual([sent.status, sent.body.seq, sent.body.pushed], [200, 1, true]));
+  await waitFor('message push', () => pushes(upstream, 'msg').some((m) => m.data.id === msgId));
+  const fileBytes = randomBytes(40_000);
+  const uploaded = await fetch(`${BASE}/v1/blobs?to=${bob.uid}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${alice.uid}.${alice.secret}`, 'Content-Type': 'application/octet-stream' },
+    body: fileBytes,
+  }).then((r) => r.json());
+  const withFile = await api('POST', '/v1/messages', {
+    user: alice,
+    body: { to: bob.uid, id: randomBytes(16).toString('base64url'), kind: 'msg', body: 'sealed-2', blob: uploaded.id },
+  });
+  const inbox = await api('GET', '/v1/inbox', { user: bob });
+  const downloaded = Buffer.from(
+    await fetch(`${BASE}/v1/blobs/${uploaded.id}`, { headers: { Authorization: `Bearer ${bob.uid}.${bob.secret}` } }).then((r) =>
+      r.arrayBuffer(),
+    ),
+  );
+  check('inbox and file', () => {
+    assert.deepEqual(inbox.body.messages.map((m) => [m.seq, m.body, m.blob]), [
+      [1, 'sealed', null],
+      [2, 'sealed-2', uploaded.id],
+    ]);
+    assert.ok(downloaded.equals(fileBytes));
+  });
+  await api('POST', '/v1/inbox/ack', { user: bob, body: { upTo: withFile.body.seq, blobs: [uploaded.id] } });
+  const emptied = await api('GET', '/v1/inbox', { user: bob });
+  const gone = await fetch(`${BASE}/v1/blobs/${uploaded.id}`, { headers: { Authorization: `Bearer ${bob.uid}.${bob.secret}` } });
+  check('ack deletes', () => assert.deepEqual([emptied.body.messages.length, gone.status], [0, 404]));
+
+  // ---- A group ride: invite, join, relay
+  const roomId = newCallId();
+  const created = await api('POST', '/v1/rooms', { user: alice, body: { roomId, kind: 'ride', invite: [bob.uid, carol.uid] } });
+  check('room created', () => assert.deepEqual(created.body.room.members.map((m) => m.name), ['Alice', 'Bob', 'Carol']));
+  await waitFor('room invites', () => pushes(upstream, 'room').filter((m) => m.data.roomId === roomId).length === 2);
+  const ra = await openSocket(alice, roomId, undefined, 'rooms');
+  await waitFor('room welcome', () => ra.messages.some((m) => m.t === 'welcome'));
+  const rb = await openSocket(bob, roomId, undefined, 'rooms');
+  await waitFor('joined event', () => ra.messages.some((m) => m.t === 'joined' && m.uid === bob.uid));
+  rb.ws.send(JSON.stringify({ t: 'signal', to: alice.uid, data: { type: 'offer', sdp: 'v=0' } }));
+  await waitFor('relayed signal', () => ra.messages.some((m) => m.t === 'signal' && m.from === bob.uid));
+  rb.ws.send(JSON.stringify({ t: 'leave' }));
+  await waitFor('left event', () => ra.messages.some((m) => m.t === 'left' && m.uid === bob.uid));
+  ra.ws.close(1000, 'bye');
 
   // Nothing secret ever left the server.
   check('no tokens or secrets in replies', () => {

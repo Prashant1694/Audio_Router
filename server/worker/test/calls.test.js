@@ -6,6 +6,7 @@ import {
   callObject,
   connect,
   newCallId,
+  link,
   registerUser,
   sdp,
   world,
@@ -33,6 +34,7 @@ const alice = await registerUser(env, 'Alice', 'tok-alice');
 const bob = await registerUser(env, 'Bob', 'tok-bob');
 const carol = await registerUser(env, 'Carol', 'tok-carol');
 const dave = await registerUser(env, 'Dave'); // no push token
+link(env, alice, bob, carol, dave);
 const directorySql = env.DIRECTORY.instances.get('directory').sql;
 
 function startCall(from, to, callId = newCallId(), offerSdp = sdp('offer-1')) {
@@ -184,6 +186,7 @@ test('create: no push token -> unreachable, cancelled by the server, no FCM call
 
 test('create: UNREGISTERED -> unreachable and the token is cleared', async () => {
   const erin = await registerUser(env, 'Erin', 'tok-erin');
+  link(env, alice, erin);
   upstream.dead.add('tok-erin');
   const res = await startCall(alice, erin);
   assert.deepEqual(res.body, { callId: res.callId, ring: 'unreachable' });
@@ -201,6 +204,7 @@ test('create: UNREGISTERED -> unreachable and the token is cleared', async () =>
 
 test('create: other FCM failures -> failed with a reason, after one retry', async () => {
   const fay = await registerUser(env, 'Fay', 'tok-503'); // FCM was down at sign-up: token kept
+  link(env, alice, fay);
   const before = upstream.fcm.length;
   const res = await startCall(alice, fay);
   assert.deepEqual(res.body, { callId: res.callId, ring: 'failed', reason: 'fcm_503' });
@@ -211,10 +215,12 @@ test('create: other FCM failures -> failed with a reason, after one retry', asyn
   assert.equal(upstream.pushes('cancel').filter((m) => m.token === 'tok-503').length, 0, 'no cancel push');
 
   const gus = await registerUser(env, 'Gus', 'tok-gus');
+  link(env, alice, gus);
   directorySql.exec('UPDATE users SET fcm_token = ? WHERE uid = ?', 'tok-mismatch', gus.uid);
   assert.deepEqual((await startCall(alice, gus)).body.reason, 'sender_mismatch');
 
   const flaky = await registerUser(env, 'Flo', 'tok-ok-flo');
+  link(env, alice, flaky);
   directorySql.exec('UPDATE users SET fcm_token = ? WHERE uid = ?', 'tok-flaky', flaky.uid);
   assert.equal((await startCall(alice, flaky)).body.ring, 'sent', 'a 503 then 200 is a sent ring');
 });

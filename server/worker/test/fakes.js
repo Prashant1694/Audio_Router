@@ -29,7 +29,9 @@ class FakeSql {
   constructor() {
     this.db = new DatabaseSync(':memory:');
   }
-  exec(query, ...bindings) {
+  exec(query, ...values) {
+    // Durable Objects bind BLOBs as ArrayBuffer; node:sqlite wants a typed array.
+    const bindings = values.map((v) => (v instanceof ArrayBuffer ? new Uint8Array(v) : v));
     const statement = this.db.prepare(query);
     let rows = [];
     if (statement.columns().length > 0) rows = statement.all(...bindings).map((row) => ({ ...row }));
@@ -82,6 +84,9 @@ class FakeStorage {
   }
   async deleteAlarm() {
     this.alarm = null;
+  }
+  transactionSync(fn) {
+    return fn();
   }
   async deleteAll() {
     this.kv.map.clear(); // in place: the objects keep a reference to ctx.storage.kv

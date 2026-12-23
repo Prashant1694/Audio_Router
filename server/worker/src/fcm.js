@@ -1,5 +1,6 @@
 // Firebase Cloud Messaging (HTTP v1) with the service account in FIREBASE_SERVICE_ACCOUNT.
-// The only Firebase feature the server uses: ring / cancel pushes to the callee's phone.
+// The only Firebase feature the server uses: pushes that wake a phone (ring / cancel a call,
+// a new message or receipt, a new contact, an invitation to a group call or ride).
 //
 // Optional vars for tests: FCM_BASE_URL (default https://fcm.googleapis.com) and
 // OAUTH_TOKEN_URL (default https://oauth2.googleapis.com/token).
@@ -46,6 +47,53 @@ export function ringMessage(call, token) {
 
 export function cancelMessage(call, token) {
   return pushMessage('cancel', call, token, '60s');
+}
+
+// Largest message body sent inside the push itself (FCM allows 4 KB of data in total).
+// Longer ones the phone fetches from its inbox.
+export const MAX_PUSH_BODY = 2800;
+
+// A new message or receipt. The body is end-to-end encrypted; the phone decrypts it.
+// Messages wake the phone (high priority, they show a notification); receipts don't need to.
+export function messagePush(token, m) {
+  const data = {
+    type: m.kind === 'rcpt' ? 'rcpt' : 'msg',
+    id: m.id,
+    seq: String(m.seq),
+    from: m.from,
+    fromName: m.fromName || '',
+    ts: String(m.ts),
+  };
+  if (m.blob) data.blob = m.blob;
+  if (typeof m.body === 'string' && m.body.length <= MAX_PUSH_BODY) data.body = m.body;
+  else data.fetch = '1';
+  return { token, data, android: { priority: m.kind === 'rcpt' ? 'NORMAL' : 'HIGH', ttl: '86400s' } };
+}
+
+// Someone entered your friend code: you are now contacts.
+export function contactPush(token, from) {
+  return {
+    token,
+    data: { type: 'contact', from: from.uid, fromName: from.name, sentAt: String(Date.now()) },
+    android: { priority: 'NORMAL', ttl: '604800s' },
+  };
+}
+
+// An invitation to a group call or ride.
+export function roomPush(token, room, from) {
+  return {
+    token,
+    data: {
+      type: 'room',
+      roomId: room.roomId,
+      kind: room.kind,
+      name: room.name || '',
+      from: from.uid,
+      fromName: from.name,
+      sentAt: String(Date.now()),
+    },
+    android: { priority: 'HIGH', ttl: room.kind === 'call' ? '60s' : '1800s' },
+  };
 }
 
 // Sent with validate_only to check a token at sign-up; FCM never delivers it.

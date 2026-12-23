@@ -11,6 +11,8 @@ export const fcm = await import('../src/fcm.js');
 export const turn = await import('../src/turn.js');
 export const callModule = await import('../src/call.js');
 export const directoryModule = await import('../src/directory.js');
+export const inboxModule = await import('../src/inbox.js');
+export const roomModule = await import('../src/room.js');
 
 export const PROJECT_ID = 'audio-router-test';
 export const BASE = 'https://audio-router.test';
@@ -177,6 +179,8 @@ export function makeEnv(vars = {}) {
   const env = { ...vars };
   env.DIRECTORY = namespace(directoryModule.Directory, env);
   env.CALLS = namespace(callModule.Call, env);
+  env.INBOX = namespace(inboxModule.Inbox, env);
+  env.ROOMS = namespace(roomModule.Room, env);
   return env;
 }
 
@@ -214,6 +218,44 @@ export async function registerUser(env, name, pushToken) {
   const res = await call(env, 'POST', '/v1/register', { body });
   if (res.status !== 200) throw new Error(`register ${name} failed: ${res.status} ${res.text}`);
   return res.body;
+}
+
+// Makes every pair of users contacts, straight in the Directory (no pushes, unlike befriend).
+export function link(env, ...users) {
+  const directory = env.DIRECTORY.instances.get('directory') ?? (env.DIRECTORY.get(env.DIRECTORY.idFromName('directory')), env.DIRECTORY.instances.get('directory'));
+  for (const a of users) {
+    for (const b of users) {
+      if (a.uid !== b.uid) {
+        directory.sql.exec('INSERT OR IGNORE INTO contacts (owner, contact, added_at) VALUES (?, ?, ?)', a.uid, b.uid, Date.now());
+      }
+    }
+  }
+}
+
+// Makes a and b contacts of each other (b's friend code, entered by a).
+export async function befriend(env, a, b) {
+  const res = await call(env, 'POST', '/v1/contacts', { auth: a, body: { code: b.code } });
+  if (res.status !== 200) throw new Error(`befriend failed: ${res.status} ${res.text}`);
+  return res.body;
+}
+
+// Opens a group room's WebSocket through the Worker and answers the server-side socket.
+export async function joinRoom(env, user, roomId) {
+  const res = await call(env, 'GET', `/v1/rooms/${roomId}/ws`, {
+    auth: user,
+    headers: { Upgrade: 'websocket', Connection: 'Upgrade' },
+  });
+  if (res.status !== 101) return { status: res.status, body: res.body };
+  const sockets = env.ROOMS.instances.get(`room:${roomId}`).ctx.sockets;
+  return { status: 101, socket: sockets[sockets.length - 1] };
+}
+
+export function inboxObject(env, uid) {
+  return env.INBOX.instances.get(`inbox:${uid}`);
+}
+
+export function roomObject(env, roomId) {
+  return env.ROOMS.instances.get(`room:${roomId}`);
 }
 
 // Opens the call WebSocket through the Worker and answers the server-side socket.
