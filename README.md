@@ -1,22 +1,27 @@
 # Audio Router
 
-A personal Android calling app that uses **one device as the microphone and another as the speaker**, for example a Bluetooth helmet's mic with wired or USB-C earphones.
+A free Android app for calls, messages and rides, built for one job most phones can't do: **use one device as the microphone and another as the speaker**, for example a Bluetooth helmet's mic with wired or USB-C earphones.
 
-Android's own call routing always pairs the mic with the output device, and a third-party app can't re-route other apps' calls (SIM, WhatsApp). So this app carries its own calls, between phones that have it, and routes its own audio streams.
+Android's own call routing always pairs the mic with the output device, and a third-party app can't re-route other apps' calls (SIM, WhatsApp). So Audio Router carries its own calls and messages, between phones that have it, and routes its own audio streams.
 
-## Status
+Everything is free: the app, and the small server it needs (Cloudflare and Firebase free plans, no payment card).
 
-| Phase | What | State |
-|---|---|---|
-| 1 | Routing engine + **Routing Lab** (live mic → output test) | Done: split routing confirmed on a real phone (see [Tested phones](#tested-phones)) |
-| 2 | App-to-app calls: ringing, HQ voice, split routing, sound controls | Built and unit-tested. Needs the free server set up (below), then a test call between two phones |
+## What it does
 
-## Set up calling (once, free)
+| | |
+|---|---|
+| **Calls** | Split routing (helmet mic + earphones), full-band HQ voice, sound controls, recording with the other person's OK, a voice message when they don't answer, a data saver |
+| **Messages** | Text, voice notes, photos and your location, encrypted end to end; they wait on the server until the other phone is online |
+| **Ride mode** | Says who's calling, answers favourites by itself, reads messages aloud, voice replies, the helmet's button, crash detection with a help alert, "reached home safely" |
+| **Group rides and calls** | Up to 6 people talking at once, like an intercom; on rides, a radar shows where everyone is |
+| **People** | Only your contacts can reach you: add them with your friend code, a QR code or a link |
 
-Calls need a small free backend, and no payment card:
+## Set up (once, free)
 
-- **Cloudflare** runs the server (a Worker). It handles sign-up, the people list and call setup, and gives out relay addresses for networks that block direct calls.
-- **Firebase** is used only to ring the other phone (Cloud Messaging). There's no Firebase database or sign-in to set up.
+The app needs a small free backend:
+
+- **Cloudflare** runs the server (a Worker): sign-up, contacts, messages, call and group-call setup, and relay addresses for networks that block direct calls.
+- **Firebase** is used only to wake the other phone (Cloud Messaging). There's no Firebase database or sign-in to set up.
 
 1. **Server:** follow [server/README.md](server/README.md). At the end you have:
    - `google-services.json` in the `app\` folder;
@@ -26,29 +31,84 @@ Calls need a small free backend, and no payment card:
    .\gradlew.bat assembleDebug
    ```
    The app is `app\build\outputs\apk\debug\app-debug.apk`.
-3. **Install** that APK on your phone and on the phones of the people you want to call. Android asks to allow installing from your file manager or chat app the first time.
-   - Build updates on the same PC: Android only installs an update signed with the same key. If an update refuses to install, uninstall the old app first.
+3. **Install** that APK on your phone and on the phones of the people you want to reach. Android asks to allow installing from your file manager or chat app the first time.
+   - Updates built on the same PC install over the old app and keep everything. Android only accepts an update signed with the same key: if an update refuses to install, uninstall the old app first (that deletes its chats).
 4. **First start**, on each phone: enter a name, then allow the microphone, nearby devices (Bluetooth) and notifications. On Android 14 and newer, also allow **full-screen calls** if the app asks, so incoming calls show over the lock screen.
 
 Without step 1 the app still opens, with the Routing Lab and sound settings.
 
-## Making calls
+**Updating from an older version?** Run `npx wrangler deploy` again in `server\worker` (see the server README). Until you do, the People tab says "The server needs updating" and calls keep working.
 
-- **Call:** tap the green button next to a name. Everyone who has opened the app and entered a name is listed. Tap **Refresh** to see people who joined since.
+## People
+
+You can only call, message and ride with your contacts, and only they see when you were last online.
+
+- **Add someone:** People tab → **Add people** (the person icon). Either show your QR code and let them scan it, scan theirs, type their friend code (8 letters and digits, like `K7QM-4XPT`), or share your link. Either way you both become contacts.
+- **Remove someone:** open their chat → tap their name → **Remove**. It ends the contact on both phones.
+- **New friend code:** on the Add people screen. The old code stops working, so people who have it can't add you any more.
+- **Favourites** (the star on someone's page) are answered by themselves while you ride, and come first in the app's shortcuts.
+- **Moving to a new phone:** Settings → **Move to a new phone** shows a QR code that the new phone scans. Your contacts and friend code come along; chat history doesn't (signing out of the old phone deletes it there).
+
+## Calls
+
+- **Call:** tap the green button next to a name, or in their chat.
 - **"Calling…" turns into "Ringing…"** once the other phone has actually received the call.
 - **Incoming calls** ring like normal calls, also with the screen off or the app closed: full-screen over the lock screen, or a notification with Answer and Decline.
 - **During a call:**
-  - pick the mic and the sound device (✓ marks what the phone is really using);
-  - mute;
-  - adjust the sound under **Sound**.
-
-  Changes apply instantly.
-- **Defaults:** **Settings** sets which kind of mic and sound calls use. It starts as helmet mic + earphones. If a device isn't connected, the call uses the next best one: earphones, then Bluetooth, then the phone.
+  - tap **Mic** or **Sound** to pick the device (**In use** marks what the phone is really using);
+  - mute; adjust the sound with the **Sound** button (changes apply instantly);
+  - **Messages** opens your chat with them, to send your location or a photo while you talk. The bar at the top of the chat brings you back to the call;
+  - **Record the call** asks the other person first. The recording stays on your phone (Settings → **Recordings**, where you can play, share or delete it), and both chats get a note that the call was recorded. Either of you can stop it.
+- **No answer?** The call screen offers **Leave a voice message**: the chat opens already recording, and the message reaches them as soon as their phone is online.
+- **Defaults:** the **Audio** tab sets which kind of mic and sound calls use. It starts as helmet mic + earphones. If a device isn't connected, the call uses the next best one: earphones, then Bluetooth, then the phone.
 - Calls keep running with the screen off (phone in pocket, helmet on). A notification shows the call with a Hang up button.
+- **Data saver:** Settings → Calls → **Use less data**. Calls then use a third of the mobile data or less, with voice that is a little less full. It applies from the next call, and to group calls and rides too.
 
-## Sound controls
+## Messages
 
-Under **Settings → Call sound**, or **Sound** during a call. Saved for the next call.
+- Text, **voice notes** (tap the mic button; up to 5 minutes), **photos** (sent at up to 1600 pixels) and **your location** (a map link).
+- **Encrypted end to end:** the server only passes them on and can't read them. Each phone makes its own key when it signs up.
+- **Offline is fine:** messages and files wait on the server until the other phone is online, for up to 30 days, and are deleted from the server once delivered. What you send without a connection goes out when you're back online.
+- Ticks show sent (✓) and delivered (✓✓); they turn blue once read. A clock means it's still waiting to go out.
+- Reply straight from the notification. Message notifications show as conversations on Android 11 and newer.
+
+## Ride mode
+
+The **Ride** tab. Tap **Start**, or let it start when the helmet connects (**When the helmet connects**: Off, Ask me, or Always). Each part can be switched off.
+
+- **Calls while riding**
+  - Says who's calling, in your earphones.
+  - **Favourites are answered by themselves** after a short countdown (4 s by default; set it on the Ride tab). Cancel on the call screen.
+  - Others ring as usual, or get "I'm riding" as a message and show as a missed call.
+- **Messages while riding**
+  - Read aloud in your earphones, and voice notes played after saying who they're from. Only into earphones or a headset, never out of the phone's loudspeaker.
+  - **Voice replies:** after a message is read, a tone, then what you say goes back as a voice message.
+  - **Auto-reply:** answers each person once per ride with a text you choose.
+- **The helmet's button** (tested on the Ride tab: **Test the helmet's button**):
+  - an incoming call: press once to answer, twice or hold to decline;
+  - after a message is read aloud: press once to reply by voice, once more to send the reply, twice or hold to cancel it.
+  - For the button to answer calls, start ride mode from the app (Android allows the mic in the background only then).
+- **If you crash:** crash detection watches for a hard impact while riding followed by stillness. A loud countdown (30 s by default) gives you time to tap **I'm OK**. Otherwise your **help contacts** get a message with your location and an alarm on their phone; optionally also a text message (SMS) to phone numbers you choose, from your phone plan. **I need help** on the Ride tab sends the same alert by hand, after 5 seconds.
+- **When you arrive:** save places (Home, Work…). A ride that ends within 250 m of one tells your **arrival contacts** "Reached Home safely", with the place's name, not where it is.
+- **"Riding" next to your name** on your contacts' phones, so they know why you don't pick up.
+- The **Ride log** on the Ride tab shows what ride mode did and why; tap **Copy** to share it.
+
+Crash detection is a safety net, not a guarantee. It needs location access to tell riding from walking, and it can miss a crash or, rarely, raise a false alarm (that's what the countdown is for).
+
+## Group rides and group calls
+
+- **Start:** Ride tab → **Start a group ride**, or People tab → **Group call** at the end of the list. Pick the people (a name for the ride is optional).
+- **Invitations:** a group call rings their phones for a minute. A group ride invitation waits for 30 minutes, so people can join on the way. Join from the notification or from the banner in the app. While someone rides, the app tells them in their earphones.
+- **Up to 6 people at once**, with up to 10 invited. Anyone in it can invite more.
+- **The group screen** shows who's in, who's talking, and on rides a **radar**: where everyone is, how far and which way ("1.2 km ahead"), with their speed. It turns with you while you ride.
+- **Where you are** goes only to the people in the ride, while you're in it. Switch it off on the group screen, or for all rides on the Ride tab.
+- Mute and Leave are on the group screen and in the notification. A group call ends when everyone has left; a group ride waits up to 30 minutes for the others if you're alone in it.
+- While you're in a group, other calls get "busy" and ride mode doesn't read messages over the voices.
+- **Data:** each phone sends its voice to each of the others, so a group of 6 uses about 5 times the data of a call. An hour with 5 others uses up to about 120 MB with **Use less data** on, and up to about 400 MB without it.
+
+## Sound
+
+On the **Audio** tab under **Call sound**, or the **Sound** button during a call. There are two sets: **Everyday**, and **Riding**, which calls and group rides use while ride mode or a group ride is on. The riding set starts louder and clearer, with noise reduction on.
 
 | Control | What it does |
 |---|---|
@@ -56,16 +116,33 @@ Under **Settings → Call sound**, or **Sound** during a call. Saved for the nex
 | Bass / Clarity / Treble | ±6 dB at 200 Hz / 2.5 kHz / 6 kHz. Clarity is where speech consonants are: raise it to understand words over wind and engine noise. |
 | Even out loud and quiet | Lifts a soft voice and tames a loud one. |
 | Wind filter | Cuts wind buffeting and engine rumble below 150 Hz from your mic before it is sent. On by default. |
+| Noise reduction | Takes steady noise (engine, road, fan) out of your mic. During a call, **Learn** listens to 3 s of the noise while you don't talk and keeps it for that mic. Not used on the phone's loudspeaker. |
 | Mic boost | Up to +12 dB on your own voice, if the other person hears you too quietly. |
 
 All of it runs inside the call's own audio path, in 10 ms blocks, and adds no delay.
 
+## Shortcuts
+
+Long-press the app's icon: **Start ride** and the people you talk to most (favourites first) open straight away. Drag one to the home screen to keep it there.
+
+## Look and feel
+
+Frosted glass over a slowly moving coloured background, with springy, physical animations. Choose the look on the **Settings** tab under **Appearance**:
+
+| Setting | Choices |
+|---|---|
+| Colours | **Wallpaper** (Android 12+: your wallpaper's colours, the default), or Ocean, Violet, Rose, Sunset, Forest, Lagoon. The call screen is always dark, in the colour of the person you're talking to. |
+| Light or dark | Automatic (follows the phone), Light, Dark |
+| Lighter effects | No blur and no moving background: smoother on older phones and easier on the battery |
+
+The blur needs Android 12 or later; older phones get a more solid tint instead. In battery saver the background stops moving, and with the phone's **Remove animations** (Accessibility) everything appears at once, without the entrance animations.
+
 ## Quality and delay
 
-- **Voice:** Opus at 48 kHz (full band) and 64 kbps, with error correction against lost packets.
-- **Path:** the audio goes directly between the two phones when the networks allow it, which is the lowest delay. Otherwise it goes through Cloudflare's relay (TURN).
+- **Voice:** Opus at 48 kHz (full band) and 64 kbps, with error correction against lost packets (16 kbps with the data saver).
+- **Path:** the audio goes directly between the phones when the networks allow it, which is the lowest delay. Otherwise it goes through Cloudflare's relay (TURN).
 - **Delay:** the receive buffer is kept short. The app asks Wi-Fi not to power-save during calls; Android 14 and newer honour that only while the screen is on.
-- **Network changes:** the call survives switching between Wi-Fi and mobile data. It shows "Reconnecting…" for a moment.
+- **Network changes:** calls and groups survive switching between Wi-Fi and mobile data. They show "Reconnecting…" for a moment.
 - **Bluetooth limit:** a Bluetooth headset's mic (the helmet) works through the Bluetooth hands-free profile. That profile carries 16 kHz audio at best, often 8 kHz. So the other person hears your helmet mic at good phone-call quality, not full HQ. Everything you *hear* in wired or USB-C earphones is full band.
 - The call screen shows the connection: direct or relay, ping, packet loss.
 
@@ -73,27 +150,50 @@ All of it runs inside the call's own audio path, in 10 ms blocks, and adds no de
 
 Everything stays inside free tiers.
 
-- **Cloudflare Workers Free:** 100,000 requests a day, for the Worker and for its call objects (Durable Objects) separately.
-  - Setting up a call takes roughly 10–30 requests, so that's thousands of calls a day.
-  - Call length doesn't matter: once connected, the audio doesn't pass through the Worker.
+- **Cloudflare Workers Free:** 100,000 requests a day, for the Worker and for its Durable Objects separately.
+  - A call takes roughly 10–30 requests to set up; a message takes a few. That's thousands of calls and messages a day.
+  - Once connected, the audio doesn't pass through the Worker, so call length doesn't matter. Group rides keep a connection to the server, but its keep-alive pings are free.
+  - Messages and files waiting for delivery are stored in the Durable Objects (5 GB free).
 - **TURN relay:** 1,000 GB a month free.
   - A relayed call uses roughly 90–175 MB an hour, which works out to about 5,700–11,000 relayed hours a month.
   - Many calls connect directly and don't use the relay at all.
-- **Firebase Spark:** only Cloud Messaging (the ring), which is free.
+- **Firebase Spark:** only Cloud Messaging (the pushes), which is free.
+
+## Privacy
+
+- Messages, voice notes and photos are encrypted end to end. The server keeps them only until they're delivered (at most 30 days).
+- Call audio goes directly between phones, or through the relay, encrypted (WebRTC's SRTP).
+- Call recordings stay on the phone that recorded them.
+- Your location goes only to the people in a group ride while you're in it, and to your help contacts in a crash or SOS alert. Arrival alerts send the place's name, not where it is.
 
 ## If something goes wrong
 
 - **Signing in fails:** the message says why.
   - "Couldn't reach the server": check the internet and the address in `gradle.properties`, then rebuild.
   - "isn't fully set up" or "different Firebase project": see the server README's checks.
-- **The other phone doesn't ring:**
+- **The other phone doesn't ring, or messages arrive late:**
   - Check that it allowed notifications.
   - Check that the person has opened the app once since installing.
-  - If their home screen says "This phone can't be called yet", Google Play services on that phone needs updating.
+  - If their People tab says "This phone can't be called yet", Google Play services on that phone needs updating.
   - Some phones stop background apps aggressively. Set the app's battery usage to **Unrestricted** in Android's app settings.
+- **"The server needs updating":** run `npx wrangler deploy` in `server\worker`.
 - **Calls stay on "Connecting…" and then fail:** one of the networks blocks direct connections. Set up the TURN key (server README).
-- **Wrong mic or output:** pick the device on the call screen. Check that the ✓ is on the device you chose. The **Routing Lab** (Settings → Tools) tests a mic and output pair without a call.
-- **Anything else:** Settings → Tools → **Copy call log**, and share it.
+- **Wrong mic or output:** on the call screen, tap **Mic** or **Sound** and pick the device. Check that **In use** is on the device you chose. The **Routing Lab** (Settings → Tools) tests a mic and output pair without a call.
+- **Anything else:** Settings → Tools → **Copy call log** (it includes group calls and rides), or the Ride tab's **Ride log** → **Copy**, and share it.
+
+## Trying it out (two phones)
+
+Each step needs both phones on the new version, and the server redeployed.
+
+1. **Contacts:** on phone A, People → **Add people** → show the QR code; on phone B, scan it. Both People tabs list the other.
+2. **Messages:** send a text, a voice note and a photo. Turn on airplane mode on B, send another from A, turn it off on B: it arrives.
+3. **Calls:** call B, tap **Messages** during the call and send your location, then use the bar to go back. Tap **Record the call**; B taps **Allow**. Hang up: the recording is under Settings → Recordings.
+4. **Voice message:** call B and let B decline. On A, tap **Leave a voice message**.
+5. **Ride mode:** start it on A with the helmet on. Send a message from B: A hears it. Ride tab → **Test the helmet's button**, and press it.
+6. **Group ride:** on A, Ride tab → **Start a group ride**, pick B. B joins from the notification. Both hear each other; with location on, each shows on the other's radar.
+7. **Shortcuts:** long-press the app's icon.
+
+If something doesn't behave, copy the call log or the ride log and share it.
 
 ## Testing a phone with the Routing Lab
 
@@ -112,20 +212,23 @@ The status card shows what you asked for and where the phone says it sent each s
 |---|---|---|---|
 | Google Pixel 10 Pro | 17 (API 37) | Bluetooth helmet mic → USB-C earphones | ✓ Splits with all three methods, by ear and by the phone's routing report |
 
-The split only has to work on the phone the helmet is paired with. The person at the other end of a call can use any Android phone (8.0 or newer).
+The split only has to work on the phone the helmet is paired with. The people at the other end can use any Android phone (8.0 or newer).
 
 ## Known limits
 
-- Both people need this app, on Android. There is no iPhone version.
-- The helmet's call button can't answer these calls. Android only sends that button to the phone's own calling system, which this app deliberately doesn't use, because it would take over the audio routing. Answer on the phone, the lock screen or the notification.
-- Calls are one-to-one: no group calls.
+- Everyone needs this app, on Android. There is no iPhone version.
+- The helmet's button can answer and decline calls in ride mode, but it can't hang up: during a call Android sends the button to the phone's own calling system, which this app deliberately doesn't use, because it would take over the audio routing. Hang up on the phone or the notification.
+- Group calls and rides: up to 6 people at once. Every phone sends its voice to every other one, which uses more data and battery than a call.
 - One server holds up to 500 people.
-- Anyone who has your build of the app can sign up and call the people on it, because the server's address is inside the app. Share the APK only with people you want to reach you.
+- Anyone who has your build of the app can sign up, because the server's address is inside the app. They can only reach people who added them with a friend code, but share the APK only with people you know.
 
 ## Build details
 
 - Android 8.0+ (API 26). Android 12+ uses the modern call-routing API (`setCommunicationDevice`); Android 8–11 uses the legacy Bluetooth SCO API.
-- Unit tests: `.\gradlew.bat testDebugUnitTest` (sound filters, limiter, leveler, Opus settings, server messages).
+- Unit tests: `.\gradlew.bat testDebugUnitTest` (sound filters, noise reduction, limiter, leveler, Opus and data-saver settings, encryption, friend codes, QR codes, crash detection, map distances, server messages).
+- Design screenshots: `.\gradlew.bat testDebugUnitTest -Pscreenshots=true --tests "*DesignGalleryTest*"` renders the main screens in several palettes, light and dark, to `app\build\outputs\roborazzi\` (Robolectric, no phone needed).
+- Font: Plus Jakarta Sans, under the SIL Open Font License 1.1 (free to bundle). The licence ships in the app at `assets/licenses/PlusJakartaSans-OFL.txt`.
+- Server tests: `npm test` and `npm run test:integration` in `server\worker`.
 - Android Studio: File → Open → this folder.
 
 ## Project layout
@@ -136,27 +239,31 @@ app/src/main/java/com/audiorouter/
   audio/                     routing engine
     AudioEndpoint.kt         device model and labels
     AudioEndpointCatalog.kt  live list of connected mics and outputs
+    AudioPorts.kt            which device is connected now (helmet, earphones)
     CallAudioLink.kt         call mode + Bluetooth call link (SCO / LE Audio)
     RoutePreferences.kt      default mic/sound kinds, with fallbacks
-    fx/                      call sound: EQ, leveler, limiter, wind filter
+    fx/                      call sound: EQ, leveler, limiter, wind filter, noise reduction, everyday/riding sets
   call/                      calls
-    CallManager.kt           call state machine: ring, answer, connect, reconnect, hang up
+    CallManager.kt           call state machine: ring, answer, connect, reconnect, record, hang up
     CallEngine.kt            WebRTC set-up, sound processing hooks, connection stats
     CallAudioRouter.kt       pins the call's mic and sound streams to their devices
+    CallControl.kt           side channel between the two phones: mute, riding, recording consent, position
+    CallRecorder.kt          records both voices into one file (with consent)
     CallService.kt           keeps calls running with the screen off; notification buttons
     CallNotifications.kt     incoming, ongoing and missed-call notifications
     NetworkWatcher.kt        notices Wi-Fi ↔ mobile data switches mid-call
-    Tones.kt                 ringtone and ringback tone
-    Sdp.kt                   Opus HQ settings
-  data/                      talking to the server
-    ServerApi.kt             sign-up, people list, call setup, relay addresses (HTTPS)
-    CallSignaling.kt         one call's live updates (WebSocket) and messages
-    Account.kt               your name and this phone's server id
-  push/PushService.kt        receives ring/cancel push messages
+    Sdp.kt                   Opus HQ and data-saver settings
+  chat/                      messages: local database, outbox, notifications
+  data/                      talking to the server: account, contacts, encryption, friend codes
+  media/                     voice notes, photos, reading aloud, the helmet's button
+  push/PushService.kt        wakes up for calls, messages, invitations
+  qr/                        QR codes (make and read)
+  ride/                      ride mode: start/stop, crash detection, help alerts, arrival alerts, voice replies
+  rooms/                     group calls and rides: mesh of WebRTC connections, radar maths
   lab/                       Routing Lab
-  ui/                        Compose screens
+  ui/                        Compose screens, shortcuts
+    design/                  glass, the moving background, motion (springs, entrances) and shared components
+    theme/                   palettes, light/dark, Appearance settings, type
 server/
-  worker/                    Cloudflare Worker: sign-up, people, calls (Durable Objects), ringing, relay
+  worker/                    Cloudflare Worker: sign-up, contacts, messages, calls, group rooms, pushes, relay
 ```
-#   A u d i o _ R o u t e r  
- 

@@ -28,6 +28,10 @@ class IncomingVoiceProcessor(private val settings: SoundSettings) : ExternalAudi
     private var gain = 1.0
     private var work = DoubleArray(480)
     private var bypassed = true
+    private var tapBuffer = FloatArray(480)
+
+    /** Gets each block of the other person's voice as it arrived, before any tweaks (e.g. to record). Mustn't block. */
+    @Volatile var tap: ((block: FloatArray, count: Int, sampleRate: Int) -> Unit)? = null
 
     override fun initialize(sampleRateHz: Int, numChannels: Int) {
         sampleRate = sampleRateHz
@@ -40,6 +44,13 @@ class IncomingVoiceProcessor(private val settings: SoundSettings) : ExternalAudi
     }
 
     override fun process(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
+        tap?.let { t ->
+            val floats = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val n = min(numFrames, floats.capacity())
+            if (tapBuffer.size < n) tapBuffer = FloatArray(n)
+            floats.get(tapBuffer, 0, n)
+            t(tapBuffer, n, sampleRate)
+        }
         val p = settings.current
         if (p.incomingFlat) {
             bypassed = true
@@ -90,6 +101,10 @@ class OutgoingVoiceProcessor(private val settings: SoundSettings) : ExternalAudi
     private var configuredRate = 0
     private val limiter = Limiter()
     private var gain = 1.0
+    private var tapBuffer = FloatArray(480)
+
+    /** Gets each block of your voice as it's sent (e.g. to record). Mustn't block. */
+    @Volatile var tap: ((block: FloatArray, count: Int, sampleRate: Int) -> Unit)? = null
 
     override fun initialize(sampleRateHz: Int, numChannels: Int) {
         sampleRate = sampleRateHz
@@ -100,6 +115,17 @@ class OutgoingVoiceProcessor(private val settings: SoundSettings) : ExternalAudi
     }
 
     override fun process(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
+        boost(numFrames, buffer)
+        tap?.let { t ->
+            val floats = buffer.order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val n = min(numFrames, floats.capacity())
+            if (tapBuffer.size < n) tapBuffer = FloatArray(n)
+            floats.get(tapBuffer, 0, n)
+            t(tapBuffer, n, sampleRate)
+        }
+    }
+
+    private fun boost(numFrames: Int, buffer: ByteBuffer) {
         val boostDb = settings.current.micBoostDb
         if (boostDb == 0f && gain == 1.0) return
         if (sampleRate != configuredRate) {

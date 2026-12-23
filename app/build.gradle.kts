@@ -5,7 +5,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appPackage = "com.audiorouter.app"
+// Must match the Android app registered in Firebase (see server/README.md).
+val appPackage = "com.audiorouter.com"
 
 // Firebase settings (used only for ringing) come from app/google-services.json, downloaded from
 // the Firebase console. We read it here instead of using the google-services plugin, so the app
@@ -26,8 +27,8 @@ android {
         // Android 8.0+. Android 12+ uses the modern call-routing API, older versions the legacy one.
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.5.0"
 
         // Real phones only; leaves out the x86 emulator builds of WebRTC (~30 MB).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -56,6 +57,27 @@ android {
         buildConfig = true
         resValues = true
     }
+
+    testOptions {
+        unitTests {
+            // Robolectric (screenshot tests) needs the app's resources: fonts, icons, colours.
+            isIncludeAndroidResources = true
+        }
+    }
+}
+
+// Screenshots of the design, in app/build/outputs/roborazzi:
+//   .\gradlew.bat testDebugUnitTest -Pscreenshots=true --tests "*DesignGallery*"
+// They only run on request, so the normal unit tests stay quick.
+tasks.withType<Test>().configureEach {
+    val shots = providers.gradleProperty("screenshots").orNull == "true"
+    systemProperty("screenshots", shots.toString())
+    if (shots) {
+        systemProperty("roborazzi.test.record", "true")
+        // Real (GPU-style) drawing, so blur and shadows show up.
+        systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+        maxHeapSize = "3g"
+    }
 }
 
 dependencies {
@@ -73,12 +95,19 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
     implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.play.services.code.scanner)
     implementation(libs.okhttp)
 
     implementation(libs.webrtc.android)
+    implementation(libs.haze)
+    implementation(libs.haze.blur)
 
     testImplementation(libs.junit)
     testImplementation(libs.orgjson.tests)
+    testImplementation(libs.zxing.core)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
 }
 
 /** The string resources Firebase reads at startup, taken from google-services.json. */

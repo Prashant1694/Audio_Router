@@ -2,6 +2,7 @@ package com.audiorouter.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceInfo
@@ -11,6 +12,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,26 +46,41 @@ class CallActivity : ComponentActivity() {
         setMuted = { Graph.calls.setMuted(it) },
         chooseInput = { Graph.calls.chooseInput(it) },
         chooseOutput = { Graph.calls.chooseOutput(it) },
-        changeSound = { Graph.sound.update(it) },
+        changeSound = { Graph.sound.update(transform = it) },
         resetSound = { Graph.sound.reset() },
+        cancelAutoAnswer = { Graph.calls.cancelAutoAnswer() },
+        requestRecording = { Graph.calls.requestRecording() },
+        answerRecording = { Graph.calls.answerRecording(it) },
+        stopRecording = { Graph.calls.stopRecording() },
+        learnNoise = { Graph.calls.learnNoise() },
+        forgetNoise = { Graph.calls.forgetNoise() },
+        leaveVoiceMessage = ::leaveVoiceMessage,
+        close = { Graph.calls.dismissEnded() },
+        openChat = ::openChat,
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // The call screen is always dark: keep the status and navigation bar icons light.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         showOverLockScreen()
         volumeControlStream = AudioManager.STREAM_VOICE_CALL
         if (savedInstanceState == null) answerOnResume = intent.getBooleanExtra(EXTRA_ANSWER, false)
 
         setContent {
-            AudioRouterTheme {
+            val appearance by Graph.appearance.state.collectAsStateWithLifecycle()
+            AudioRouterTheme(appearance) {
                 val state by Graph.calls.state.collectAsStateWithLifecycle()
                 val route by Graph.calls.route.collectAsStateWithLifecycle()
                 val sound by Graph.sound.params.collectAsStateWithLifecycle()
+                val profile by Graph.sound.profile.collectAsStateWithLifecycle()
                 val current = state
                 if (current != null) {
                     val preview = remember(current.callId) { Graph.calls.routePreview() }
-                    CallScreen(current, route, preview, sound, actions)
+                    CallScreen(current, route, preview, sound, actions, profile, appearance)
                 }
             }
         }
@@ -86,8 +103,14 @@ class CallActivity : ComponentActivity() {
         if (intent.getBooleanExtra(EXTRA_ANSWER, false)) answerOnResume = true
     }
 
+    override fun onPause() {
+        showing = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        showing = true
         if (answerOnResume) {
             answerOnResume = false
             answer()
@@ -104,6 +127,34 @@ class CallActivity : ComponentActivity() {
             Graph.calls.accept()
         } else {
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    /** Not answered: opens the chat with them, already recording a voice message. */
+    private fun leaveVoiceMessage() {
+        val peer = Graph.calls.state.value?.peerId ?: return
+        startActivity(MainActivity.chatIntent(this, peer, record = true))
+        Graph.calls.dismissEnded()
+    }
+
+    /** The chat with them; the call carries on, and the chat has a bar to come back to it. */
+    private fun openChat() {
+        val peer = Graph.calls.state.value?.peerId ?: return
+        val open = {
+            startActivity(MainActivity.chatIntent(this, peer))
+            finish()
+        }
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard != null && keyguard.isKeyguardLocked) {
+            // The chat doesn't show over the lock screen: unlock first.
+            keyguard.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() = open()
+                },
+            )
+        } else {
+            open()
         }
     }
 
@@ -133,6 +184,10 @@ class CallActivity : ComponentActivity() {
     }
 
     companion object {
+        /** The call screen is in front (resumed): answering from here can use the mic. */
+        @Volatile var showing = false
+            private set
+
         private const val EXTRA_ANSWER = "answer"
         private const val MAX_CALL_MS = 4 * 60 * 60 * 1000L
         private val LIVE_PHASES = setOf(CallPhase.CONNECTING, CallPhase.ACTIVE, CallPhase.RECONNECTING)

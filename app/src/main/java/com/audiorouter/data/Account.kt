@@ -7,6 +7,7 @@ import androidx.core.content.edit
 import com.audiorouter.Graph
 import com.google.firebase.messaging.FirebaseMessaging
 import java.io.IOException
+import java.security.PrivateKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,8 @@ import kotlinx.coroutines.tasks.await
 /**
  * Who you are in the app. No account or phone number: you pick a display name, our server gives
  * this install a private id and secret, and keeps the address Firebase uses to ring this phone.
+ * The install also has its own key pair for end-to-end encrypted messages (see [E2e]); the
+ * private key never leaves the phone, except inside a "move to a new phone" code you show yourself.
  */
 class Account(context: Context) {
     private val prefs = context.getSharedPreferences("account", Context.MODE_PRIVATE)
@@ -31,6 +34,12 @@ class Account(context: Context) {
     private val _name = MutableStateFlow(prefs.getString(KEY_NAME, null))
     val name: StateFlow<String?> = _name.asStateFlow()
 
+    private val _code = MutableStateFlow(prefs.getString(KEY_CODE, null))
+    /** Your friend code ("add me" code), once the server has given one. */
+    val code: StateFlow<String?> = _code.asStateFlow()
+
+    @Volatile private var keys: Pair<PrivateKey, String>? = null
+
     private val _signedIn = MutableStateFlow(computeSignedIn())
     /** Registered with the server and has a name. */
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
@@ -42,6 +51,31 @@ class Account(context: Context) {
     val uid: String? get() = uidValue
 
     val isSignedIn: Boolean get() = _signedIn.value
+
+    /** This install's private key and published public key, created on first use. */
+    @Synchronized
+    fun e2eKeys(): Pair<PrivateKey, String> {
+        keys?.let { return it }
+        val storedPrivate = prefs.getString(KEY_E2E_PRIVATE, null)
+        val storedPublic = prefs.getString(KEY_E2E_PUBLIC, null)
+        val loaded = if (storedPrivate != null && storedPublic != null) {
+            runCatching { E2e.parsePrivate(E2e.unb64(storedPrivate)) to storedPublic }.getOrNull()
+        } else {
+            null
+        }
+        val pair = loaded ?: E2e.generate().let { generated ->
+            val publicText = E2e.publicText(generated.public)
+            prefs.edit {
+                putString(KEY_E2E_PRIVATE, E2e.b64(E2e.privateBytes(generated.private)))
+                putString(KEY_E2E_PUBLIC, publicText)
+            }
+            generated.private to publicText
+        }
+        keys = pair
+        return pair
+    }
+
+    val publicKey: String get() = e2eKeys().second
 
     /** "uid.secret" for the server, or null before signing in. */
     fun authToken(): String? {
@@ -57,7 +91,7 @@ class Account(context: Context) {
                 if (authToken() != null) {
                     // Signed up before (e.g. the name was cleared): keep the same id if the server still knows it.
                     try {
-                        Graph.server.updateMe(clean, token)
+                        Graph.server.updateMe(clean, token, publicKey).also(::saveCode).name
                     } catch (e: ServerError) {
                         if (e.status != 401) throw e
                         register(clean, token)
@@ -76,7 +110,7 @@ class Account(context: Context) {
 
     suspend fun rename(name: String) {
         try {
-            saveName(Graph.server.updateMe(cleanName(name), null))
+            saveName(Graph.server.updateMe(cleanName(name), null).also(::saveCode).name)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -84,10 +118,110 @@ class Account(context: Context) {
         }
     }
 
-    /** At app start: tells the server where to ring this phone (it can change), and that we're still around. */
+    /**
+     * At app start: tells the server where to ring this phone (it can change), this install's
+     * public key, and that we're still around.
+     */
     suspend fun refreshDevice() {
         if (!isSignedIn) return
-        withPushToken { Graph.server.updateMe(null, it) }
+        withPushToken { Graph.server.updateMe(null, it, publicKey).also(::saveCode) }
+    }
+
+    /** Shows (or stops showing) "riding" to your contacts. */
+    suspend fun setStatus(riding: Boolean) {
+        if (!isSignedIn) return
+        Graph.server.updateMe(null, null, status = if (riding) Person.STATUS_RIDING else "").also(::saveCode)
+    }
+
+    /** A new friend code: people who have the old one can no longer add you. */
+    suspend fun newCode(): String = Graph.server.newCode().also { code ->
+        prefs.edit { putString(KEY_CODE, code) }
+        _code.value = code
+    }
+
+    fun saveCode(code: String?) {
+        if (code == null || code == _code.value) return
+        prefs.edit { putString(KEY_CODE, code) }
+        _code.value = code
+    }
+
+    private fun saveCode(me: ServerApi.Me) = saveCode(me.code)
+
+    // ---------------------------------------------------------------- moving to a new phone
+
+    /**
+     * Everything another phone needs to become you: server id and secret, name, and the
+     * encryption keys. Shown as a QR code on this phone, scanned by the new one. Contacts live on
+     * the server, so they come along; chat history stays on this phone.
+     */
+    fun exportTransfer(): String? {
+        val uid = uidValue ?: return null
+        val secret = secretValue ?: return null
+        val (_, publicText) = e2eKeys()
+        val privateText = prefs.getString(KEY_E2E_PRIVATE, null) ?: return null
+        return org.json.JSONObject()
+            .put("v", 1)
+            .put("u", uid)
+            .put("s", secret)
+            .put("n", _name.value.orEmpty())
+            .put("k", privateText)
+            .put("p", publicText)
+            .toString()
+    }
+
+    /** Becomes the account in a transfer code from another phone. Throws with a friendly message. */
+    suspend fun importTransfer(text: String) {
+        val json = runCatching { org.json.JSONObject(text) }.getOrNull()
+        require(json != null && json.optInt("v") == 1) { "That isn't an Audio Router transfer code." }
+        val uid = json.optString("u")
+        val secret = json.optString("s")
+        val privateText = json.optString("k")
+        val publicText = json.optString("p")
+        require(uid.length == 22 && secret.length == 43 && privateText.isNotEmpty() && publicText.isNotEmpty()) {
+            "The transfer code is incomplete. Show it again on the old phone."
+        }
+        runCatching { E2e.parsePrivate(E2e.unb64(privateText)); E2e.parsePublic(publicText) }
+            .getOrElse { throw IllegalArgumentException("The transfer code's keys are damaged.") }
+        prefs.edit {
+            putString(KEY_UID, uid)
+            putString(KEY_SECRET, secret)
+            putString(KEY_E2E_PRIVATE, privateText)
+            putString(KEY_E2E_PUBLIC, publicText)
+            remove(KEY_CODE)
+        }
+        uidValue = uid
+        secretValue = secret
+        keys = null
+        _code.value = null
+        val name = json.optString("n").ifBlank { "Me" }
+        try {
+            // The server now rings this phone instead of the old one.
+            val me = withPushToken { Graph.server.updateMe(name, it, publicKey) }
+            saveCode(me)
+            saveName(me.name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            prefs.edit {
+                remove(KEY_UID)
+                remove(KEY_SECRET)
+            }
+            uidValue = null
+            secretValue = null
+            _signedIn.value = computeSignedIn()
+            throw IllegalStateException(friendlyError(e), e)
+        }
+    }
+
+    /** Forgets this phone's account (after moving it to a new phone). */
+    fun signOut() {
+        prefs.edit { clear() }
+        uidValue = null
+        secretValue = null
+        keys = null
+        _code.value = null
+        _name.value = null
+        _signedIn.value = false
     }
 
     /**
@@ -147,11 +281,12 @@ class Account(context: Context) {
     }
 
     private suspend fun register(name: String, token: String?): String {
-        val registration = Graph.server.register(name, token)
+        val registration = Graph.server.register(name, token, publicKey)
         prefs.edit {
             putString(KEY_UID, registration.uid)
             putString(KEY_SECRET, registration.secret)
         }
+        saveCode(registration.code)
         uidValue = registration.uid
         secretValue = registration.secret
         _signedIn.value = computeSignedIn()
@@ -220,6 +355,9 @@ class Account(context: Context) {
         private const val KEY_UID = "uid"
         private const val KEY_SECRET = "secret"
         private const val KEY_NAME = "name"
+        private const val KEY_CODE = "code"
+        private const val KEY_E2E_PRIVATE = "e2ePrivate"
+        private const val KEY_E2E_PUBLIC = "e2ePublic"
         private const val RENEW_GAP_MS = 10 * 60 * 1000L
     }
 }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files the app may hand to other apps when you share them: only call recordings. -->
+<paths>
+    <files-path
+        name="recordings"
+        path="recordings/" />
+</paths>

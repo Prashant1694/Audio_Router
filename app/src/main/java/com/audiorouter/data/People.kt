@@ -1,7 +1,24 @@
 package com.audiorouter.data
 
-/** Someone who uses the app. [lastSeenMs]: when their app last checked in with the server. */
-data class Person(val uid: String, val name: String, val lastSeenMs: Long?)
+/**
+ * One of your contacts. [lastSeenMs]: when their app last checked in with the server.
+ * [key]: their public key for end-to-end encrypted messages (null: their app is too old to chat).
+ * [status]: "riding" while they are on the bike (and share it), else null.
+ */
+data class Person(
+    val uid: String,
+    val name: String,
+    val lastSeenMs: Long?,
+    val key: String? = null,
+    val status: String? = null,
+    val statusAt: Long? = null,
+) {
+    val riding: Boolean get() = status == STATUS_RIDING
+
+    companion object {
+        const val STATUS_RIDING = "riding"
+    }
+}
 
 sealed interface PeopleState {
     data object Loading : PeopleState

@@ -17,6 +17,16 @@ okhttp = "5.5.1"
 # WebRTC build maintained by the LiveKit/flutter-webrtc folks; exposes the audio hooks we use.
 webrtc = "150.7871.10"
 coroutines = "1.10.2"
+# QR scanning through Google Play services (free; the scanner downloads on first use, no camera permission).
+codeScanner = "16.1.0"
+# Tests only: decodes the QR codes our own encoder draws.
+zxing = "3.5.3"
+# Frosted-glass blur behind bars and sheets (Android 12+; a tinted scrim on older phones).
+# 2.0.x is built against Compose 1.12, like the BOM above (2.3 needs Compose 1.13).
+haze = "2.0.1"
+# Tests only: renders screens to PNG files on the computer (./gradlew.bat screenshots).
+robolectric = "4.18.1"
+roborazzi = "1.82.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -33,9 +43,16 @@ firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 webrtc-android = { group = "io.github.webrtc-sdk", name = "android", version.ref = "webrtc" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutines" }
+play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "codeScanner" }
 junit = { group = "junit", name = "junit", version = "4.13.2" }
 # Unit tests run on the computer, where Android's org.json is only a stub.
 orgjson-tests = { group = "org.json", name = "json", version = "20261213" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
+haze-blur = { group = "dev.chrisbanes.haze", name = "haze-blur", version.ref = "haze" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
+roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

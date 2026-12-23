@@ -43,7 +43,20 @@ class ServerApi(
     private val token: () -> String?,
     private val renew: suspend (failedToken: String) -> Boolean,
 ) {
-    data class Registration(val uid: String, val secret: String, val name: String)
+    data class Registration(val uid: String, val secret: String, val name: String, val code: String?)
+
+    data class Me(val name: String, val code: String?)
+
+    data class Health(val version: Int, val push: Boolean, val turn: Boolean)
+
+    data class PeopleList(val people: List<Person>, val code: String?)
+
+    data class Sent(val seq: Long, val ts: Long, val pushed: Boolean)
+
+    /** One waiting message or receipt from your inbox; [body] is sealed end to end. */
+    data class InboxMessage(val seq: Long, val id: String, val from: String, val kind: String, val body: String, val blob: String?, val ts: Long)
+
+    data class InboxPage(val messages: List<InboxMessage>, val more: Boolean)
 
     sealed interface RingResult {
         /** Firebase accepted the ring for delivery. */
@@ -68,37 +81,153 @@ class ServerApi(
     // Call updates arrive whenever they happen, so no read timeout; CallSignaling pings instead.
     private val sockets: OkHttpClient = http.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build()
 
+    // Files take longer on a slow mobile connection.
+    private val files: OkHttpClient = http.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
     @Volatile private var cachedIce: List<PeerConnection.IceServer>? = null
     @Volatile private var cachedIceUntil = 0L
 
     // ------------------------------------------------------------------ you
 
-    suspend fun register(name: String, pushToken: String?): Registration {
-        val body = JSONObject().put("name", name)
-        if (pushToken != null) body.put("pushToken", pushToken)
-        val json = call("POST", "/v1/register", body, auth = false)
-        return Registration(json.getString("uid"), json.getString("secret"), json.getString("name"))
+    /** What the server can do (GET /, no sign-in). [Health.version] 3+ has contacts, messages and rooms. */
+    suspend fun health(): Health {
+        val json = call("GET", "/", auth = false)
+        return Health(json.optInt("version", 2), json.optBoolean("push"), json.optBoolean("turn"))
     }
 
-    /** Updates your name and/or push token (null = unchanged). Returns your name as the server has it. */
-    suspend fun updateMe(name: String?, pushToken: String?): String {
+    suspend fun register(name: String, pushToken: String?, key: String?): Registration {
+        val body = JSONObject().put("name", name)
+        if (pushToken != null) body.put("pushToken", pushToken)
+        if (key != null) body.put("key", key)
+        val json = call("POST", "/v1/register", body, auth = false)
+        return Registration(json.getString("uid"), json.getString("secret"), json.getString("name"), json.str("code"))
+    }
+
+    /**
+     * Updates your name, push token, public key and/or status (null = unchanged; status "" clears it).
+     * Returns your name and friend code as the server has them.
+     */
+    suspend fun updateMe(name: String?, pushToken: String?, key: String? = null, status: String? = null): Me {
         val body = JSONObject()
         if (name != null) body.put("name", name)
         if (pushToken != null) body.put("pushToken", pushToken)
-        return call("POST", "/v1/me", body).getString("name")
+        if (key != null) body.put("key", key)
+        if (status != null) body.put("status", status)
+        val json = call("POST", "/v1/me", body)
+        return Me(json.getString("name"), json.str("code"))
     }
 
-    /** Everyone else who uses the app, sorted by name. */
-    suspend fun people(): List<Person> {
-        val list = call("GET", "/v1/people").getJSONArray("people")
-        return (0 until list.length()).mapNotNull { i ->
-            val entry = list.optJSONObject(i) ?: return@mapNotNull null
-            Person(
-                uid = entry.str("uid") ?: return@mapNotNull null,
-                name = entry.str("name") ?: return@mapNotNull null,
-                lastSeenMs = entry.optLong("seenAt", 0L).takeIf { it > 0 },
+    /** A new friend code; the old one stops working. */
+    suspend fun newCode(): String = call("POST", "/v1/me/code", JSONObject()).getString("code")
+
+    /** Your contacts, sorted by name, and your friend code. */
+    suspend fun people(): PeopleList {
+        val json = call("GET", "/v1/people")
+        val list = json.getJSONArray("people")
+        val people = (0 until list.length()).mapNotNull { i -> list.optJSONObject(i)?.let(::parsePerson) }
+        return PeopleList(people, json.str("code"))
+    }
+
+    /** Adds the owner of [code] (and you to them). Returns them, and false if you already were contacts. */
+    suspend fun addContact(code: String): Pair<Person, Boolean> {
+        val json = call("POST", "/v1/contacts", JSONObject().put("code", code))
+        val person = parsePerson(json.getJSONObject("person")) ?: throw ServerError(500, "bad_reply", json)
+        return person to json.optBoolean("added", true)
+    }
+
+    suspend fun removeContact(uid: String) {
+        call("POST", "/v1/contacts/remove", JSONObject().put("uid", uid))
+    }
+
+    private fun parsePerson(entry: JSONObject): Person? = Person(
+        uid = entry.str("uid") ?: return null,
+        name = entry.str("name") ?: return null,
+        lastSeenMs = entry.optLong("seenAt", 0L).takeIf { it > 0 },
+        key = entry.str("key"),
+        status = entry.str("status"),
+        statusAt = entry.optLong("statusAt", 0L).takeIf { it > 0 },
+    )
+
+    // ------------------------------------------------------------------ messages and files
+
+    /** Stores a sealed message (or receipt) in [to]'s inbox and wakes their phone. Safe to repeat with the same [id]. */
+    suspend fun sendMessage(to: String, id: String, kind: String, body: String, blob: String?): Sent {
+        val json = JSONObject().put("to", to).put("id", id).put("kind", kind).put("body", body)
+        if (blob != null) json.put("blob", blob)
+        val reply = call("POST", "/v1/messages", json)
+        return Sent(reply.optLong("seq"), reply.optLong("ts"), reply.optBoolean("pushed"))
+    }
+
+    /** The oldest messages waiting for this phone (at most 100). */
+    suspend fun inbox(): InboxPage {
+        val json = call("GET", "/v1/inbox")
+        val list = json.getJSONArray("messages")
+        val messages = (0 until list.length()).mapNotNull { i ->
+            val m = list.optJSONObject(i) ?: return@mapNotNull null
+            InboxMessage(
+                seq = m.optLong("seq"),
+                id = m.str("id") ?: return@mapNotNull null,
+                from = m.str("from") ?: return@mapNotNull null,
+                kind = m.str("kind") ?: return@mapNotNull null,
+                body = m.str("body") ?: return@mapNotNull null,
+                blob = m.str("blob"),
+                ts = m.optLong("ts"),
             )
         }
+        return InboxPage(messages, json.optBoolean("more"))
+    }
+
+    /** Deletes saved messages from the inbox: all up to [upTo], those with [ids], and the files [blobs]. */
+    suspend fun ackInbox(upTo: Long?, ids: List<String>, blobs: List<String>) {
+        val body = JSONObject()
+        if (upTo != null && upTo > 0) body.put("upTo", upTo)
+        if (ids.isNotEmpty()) body.put("ids", JSONArray(ids))
+        if (blobs.isNotEmpty()) body.put("blobs", JSONArray(blobs))
+        call("POST", "/v1/inbox/ack", body)
+    }
+
+    /** Uploads a sealed file for [to]. Returns its id. */
+    suspend fun uploadBlob(to: String, bytes: ByteArray): String {
+        val json = callRaw("POST", "/v1/blobs?to=$to", bytes.toRequestBody(OCTETS)).let(::checkedJson)
+        return json.getString("id")
+    }
+
+    /** A sealed file sent to you, or null if the server no longer has it. */
+    suspend fun downloadBlob(id: String): ByteArray? {
+        val (status, bytes) = callRaw("GET", "/v1/blobs/$id", null)
+        if (status == 404) return null
+        if (status !in 200..299) throw ServerError(status, runCatching { JSONObject(String(bytes)).str("error") }.getOrNull() ?: "http_$status", null)
+        return bytes
+    }
+
+    // ------------------------------------------------------------------ group calls and rides
+
+    suspend fun createRoom(roomId: String, kind: String, name: String?, invite: List<String>): RoomView {
+        val body = JSONObject().put("roomId", roomId).put("kind", kind).put("invite", JSONArray(invite))
+        if (!name.isNullOrBlank()) body.put("name", name)
+        return RoomView.parse(call("POST", "/v1/rooms", body).getJSONObject("room"))
+    }
+
+    /** The room, or null if it's over or you aren't in it. */
+    suspend fun getRoom(roomId: String): RoomView? = try {
+        RoomView.parse(call("GET", "/v1/rooms/$roomId").getJSONObject("room"))
+    } catch (e: ServerError) {
+        if (e.status == 404 || e.status == 403) null else throw e
+    }
+
+    suspend fun inviteToRoom(roomId: String, uids: List<String>): RoomView =
+        RoomView.parse(call("POST", "/v1/rooms/$roomId", JSONObject().put("type", "invite").put("invite", JSONArray(uids))).getJSONObject("room"))
+
+    fun openRoomSocket(roomId: String, listener: WebSocketListener): WebSocket? {
+        val auth = token() ?: return null
+        val request = Request.Builder()
+            .url("$base/v1/rooms/$roomId/ws")
+            .header("Authorization", "Bearer $auth")
+            .build()
+        return sockets.newWebSocket(request, listener)
     }
 
     // ------------------------------------------------------------------ network helpers
@@ -192,6 +321,31 @@ class ServerApi(
         return checked(status to json)
     }
 
+    /** Like [call] but with raw bytes in and out (files). */
+    private suspend fun callRaw(method: String, path: String, body: okhttp3.RequestBody?): Pair<Int, ByteArray> {
+        if (!base.startsWith("https://")) throw IOException("The server address isn't set in this build")
+        val used = token() ?: throw ServerError(401, "not_signed_in", null)
+        val first = executeRaw(method, path, body, used)
+        if (first.first == 401 && renew(used)) {
+            val again = token() ?: throw ServerError(401, "not_signed_in", null)
+            return executeRaw(method, path, body, again)
+        }
+        return first
+    }
+
+    private fun checkedJson(result: Pair<Int, ByteArray>): JSONObject =
+        checked(result.first to runCatching { JSONObject(String(result.second)) }.getOrNull())
+
+    private suspend fun executeRaw(method: String, path: String, body: okhttp3.RequestBody?, auth: String): Pair<Int, ByteArray> =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder()
+                .url(base + path)
+                .header("Authorization", "Bearer $auth")
+                .method(method, body)
+                .build()
+            files.newCall(request).await().use { response -> response.code to response.body.bytes() }
+        }
+
     private fun checked(result: Pair<Int, JSONObject?>): JSONObject {
         val (status, json) = result
         if (status in 200..299 && json != null) return json
@@ -230,6 +384,7 @@ class ServerApi(
         const val TAG = "AudioRouter"
         val USER_AGENT = "AudioRouter/${BuildConfig.VERSION_NAME} (Android)"
         val JSON = "application/json; charset=utf-8".toMediaType()
+        val OCTETS = "application/octet-stream".toMediaType()
         const val ICE_CACHE_MS = 60 * 60 * 1000L
         const val NO_RELAY_CACHE_MS = 2 * 60 * 1000L
         val FALLBACK_ICE = listOf("stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302")

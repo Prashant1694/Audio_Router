@@ -2,7 +2,10 @@ package com.audiorouter.call
 
 import android.content.Context
 import android.media.AudioDeviceInfo
+import com.audiorouter.audio.AudioEndpoint
+import com.audiorouter.audio.fx.CallNoiseReducer
 import com.audiorouter.audio.fx.IncomingVoiceProcessor
+import com.audiorouter.audio.fx.NoiseProfiles
 import com.audiorouter.audio.fx.OutgoingVoiceProcessor
 import com.audiorouter.audio.fx.SoundSettings
 import com.audiorouter.audio.fx.WindFilter
@@ -28,6 +31,15 @@ class CallEngine(context: Context, sound: SoundSettings, private val log: (Strin
     private val outgoing = OutgoingVoiceProcessor(sound)
     private val wind = WindFilter(sound)
 
+    /** Learned noise reduction on your mic. */
+    val cleaner = CallNoiseReducer(sound, NoiseProfiles(context.applicationContext))
+
+    /** Records the call (both voices) when both people agree. */
+    val recorder = CallRecorder(log).also {
+        outgoing.tap = it::onMine
+        incoming.tap = it::onTheirs
+    }
+
     private var factory: PeerConnectionFactory? = null
     @Volatile private var adm: JavaAudioDeviceModule? = null
     private var processing: ExternalAudioProcessingFactory? = null
@@ -49,6 +61,7 @@ class CallEngine(context: Context, sound: SoundSettings, private val log: (Strin
             .setUseLowLatency(true)
             .setAudioBufferCallback { buffer, format, channels, rate, bytes, captureTimeNs ->
                 wind.process(buffer, format, channels, rate, bytes)
+                cleaner.process(buffer, format, channels, rate, bytes)
                 captureTimeNs
             }
             .setAudioTrackStateCallback(object : JavaAudioDeviceModule.AudioTrackStateCallback {
@@ -128,6 +141,7 @@ class CallEngine(context: Context, sound: SoundSettings, private val log: (Strin
     /** Pins WebRTC's microphone stream to [device] (null = let the phone choose). Works mid-call. */
     fun setPreferredInput(device: AudioDeviceInfo?) {
         preferredInput = device
+        cleaner.setMic(device?.let { "in|${it.type}|${AudioEndpoint.addressOf(it)}" })
         val module = adm ?: return
         if (device != null) module.setPreferredInputDevice(device) else clearRecorderDevice(module)
     }

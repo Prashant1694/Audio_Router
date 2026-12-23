@@ -1,8 +1,12 @@
 package com.audiorouter.call
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.audiorouter.Graph
 import com.audiorouter.data.CallSignaling
 import com.audiorouter.data.CallStates
@@ -13,9 +17,13 @@ import com.audiorouter.data.ServerError
 import com.audiorouter.lab.LabAudioService
 import com.audiorouter.lab.LabPhase
 import com.audiorouter.lab.LabState
+import com.audiorouter.ride.RidePlan
+import com.audiorouter.ui.CallActivity
+import java.io.File
 import java.io.IOException
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -30,7 +38,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -38,6 +49,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -60,8 +72,9 @@ class CallManager(private val app: Application) {
     val logLines: StateFlow<List<String>> = _log.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val engine = CallEngine(app, Graph.sound, ::log)
-    private val router = CallAudioRouter(app, Graph.routePrefs, engine, ::log)
+    /** Shared with group calls and rides (one at a time). */
+    internal val engine = CallEngine(app, Graph.sound, ::log)
+    internal val router = CallAudioRouter(app, Graph.routePrefs, engine, ::log)
     private val ringer = IncomingRinger(app)
     private val ringback = RingbackPlayer()
     private val network = NetworkWatcher(app) { onNetworkChanged() }
@@ -76,6 +89,15 @@ class CallManager(private val app: Application) {
 
     private var session: Session? = null
     private val seenCalls = ArrayDeque<String>()
+
+    init {
+        // While a call rings, the helmet's button answers it.
+        scope.launch {
+            state.map { it != null && it.direction == CallDirection.INCOMING && it.phase == CallPhase.RINGING }
+                .distinctUntilChanged()
+                .collect { Graph.helmet.ringing(it) }
+        }
+    }
 
     /** Everything about one call. Only touched on the main thread. */
     private inner class Session(
@@ -109,6 +131,20 @@ class CallManager(private val app: Application) {
         var connectTimeout: Job? = null
         var restartLoop: Job? = null
         var giveUp: Job? = null
+        /** Riding: the countdown to answering by itself. */
+        var autoAnswer: Job? = null
+        /** The side channel to the other phone: mute, riding, recording consent. */
+        var control: CallControl? = null
+        var helloSent = false
+        /** Asking to record, or being asked: gives up after a while. */
+        var recordAsk: Job? = null
+        /** Your recording of this call, while it runs. */
+        var recordFile: File? = null
+        var recordStartedAt = 0L
+        /** Their recording is noted in the chat (once per call). */
+        var peerRecordNoted = false
+        /** "Use less data", fixed when the call starts. */
+        val lowData = Graph.sound.current.lowData
         var ended = false
 
         init {
@@ -128,13 +164,14 @@ class CallManager(private val app: Application) {
     /** Starts a call to [person]. Returns null on success, else why it couldn't start. */
     fun startOutgoing(person: Person): String? {
         if (session != null) return "You're already on a call."
+        if (Graph.rooms.active) return "You're in a group ${Graph.rooms.kindName}. Leave it first."
         if (!Graph.callingReady) return "Calling isn't set up in this build of the app."
         if (Graph.account.uid == null) return "You're not signed in."
 
         val s = Session(CallSignaling.newCallId(), person.uid, person.name, CallDirection.OUTGOING)
         rememberCall(s.callId)
         session = s
-        _state.value = CallState(s.callId, person.uid, person.name, CallDirection.OUTGOING, CallPhase.RINGING)
+        _state.value = CallState(s.callId, person.uid, person.name, CallDirection.OUTGOING, CallPhase.RINGING, lowData = s.lowData)
         if (!CallService.start(app)) {
             session = null
             _state.value = null
@@ -163,7 +200,7 @@ class CallManager(private val app: Application) {
             val pc = createPeer(s)
             val offer = s.negotiation.withLock {
                 val created = pc.createOfferAwait()
-                val tuned = SessionDescription(created.type, Sdp.tuneOpus(created.description))
+                val tuned = SessionDescription(created.type, Sdp.tuneOpus(created.description, s.lowData))
                 pc.setLocalAwait(tuned)
                 s.offerRev = 1
                 tuned
@@ -254,11 +291,12 @@ class CallManager(private val app: Application) {
             // The ring never arrived (or arrived late): still tell the user someone called.
             if (rememberCall(callId) && callerName.isNotBlank()) {
                 CallNotifications.showMissed(app, callerName, callerId, callId)
+                Graph.chats.logCall(callerId, outgoing = false, outcome = "missed", durationMs = null)
             }
         }
     }
 
-    private fun handleIncoming(callId: String, callerId: String, callerName: String, sentAtMs: Long?) {
+    private suspend fun handleIncoming(callId: String, callerId: String, callerName: String, sentAtMs: Long?) {
         if (!Graph.callingReady) return
         val me = Graph.account.uid ?: run {
             log("Ignored a call: not signed in")
@@ -270,16 +308,29 @@ class CallManager(private val app: Application) {
             log("Ignored an old call from $callerName (${age / 1000} s ago)")
             return
         }
+        if (session != null || Graph.rooms.active) {
+            busy(callId, callerId, callerName)
+            return
+        }
+        // Riding: it may be answered by itself, or not ring at all.
+        val plan = withTimeoutOrNull(RIDE_PLAN_TIMEOUT_MS) { Graph.ride.planFor(callerId, callerName) } ?: RidePlan.Ring
         if (session != null) {
-            log("$callerName called during another call: told them you're busy")
+            busy(callId, callerId, callerName)
+            return
+        }
+        if (plan is RidePlan.Decline) {
+            log("$callerName called while you ride: sent them your riding message")
             CallNotifications.showMissed(app, callerName, callerId, callId)
-            scope.launch { CallSignaling.finish(Graph.server, callId, "busy", ::log) }
+            Graph.chats.logCall(callerId, outgoing = false, outcome = "missed", durationMs = null)
+            Graph.chats.sendAuto(callerId, plan.reply)
+            plan.text?.let { Graph.speaker.say(it) }
+            scope.launch { CallSignaling.finish(Graph.server, callId, "decline", ::log) }
             return
         }
 
         val s = Session(callId, callerId, callerName, CallDirection.INCOMING)
         session = s
-        _state.value = CallState(callId, callerId, callerName, CallDirection.INCOMING, CallPhase.RINGING)
+        _state.value = CallState(callId, callerId, callerName, CallDirection.INCOMING, CallPhase.RINGING, lowData = s.lowData)
         if (!CallService.start(app)) {
             log("Android didn't let the call ring (the app was in the background)")
             session = null
@@ -289,7 +340,11 @@ class CallManager(private val app: Application) {
         }
         log("Incoming call from $callerName")
         network.start()
-        ringer.start()
+        when (plan) {
+            is RidePlan.AutoAnswer -> startAutoAnswer(s, plan)
+            is RidePlan.RingAndSay -> ringAndSay(s, plan.text)
+            else -> ringer.start()
+        }
         s.ringTimeout = s.launch {
             delay(INCOMING_RING_MS)
             if (phaseOf(s) == CallPhase.RINGING) missed(s, mark = true)
@@ -303,13 +358,75 @@ class CallManager(private val app: Application) {
         }
     }
 
-    /** Answers the ringing call. Call from a visible screen (Android only allows the mic from there). */
+    /** The caller gets "busy" while you're on another call; you get a missed call. */
+    private fun busy(callId: String, callerId: String, callerName: String) {
+        log("$callerName called during another call: told them you're busy")
+        CallNotifications.showMissed(app, callerName, callerId, callId)
+        Graph.chats.logCall(callerId, outgoing = false, outcome = "missed", durationMs = null)
+        scope.launch { CallSignaling.finish(Graph.server, callId, "busy", ::log) }
+    }
+
+    /** Riding: rings, and says who's calling between rings. */
+    private fun ringAndSay(s: Session, text: String) {
+        s.launch {
+            while (!s.ended && phaseOf(s) == CallPhase.RINGING && s.autoAnswer == null) {
+                ringer.stop()
+                Graph.speaker.sayAndWait(text, urgent = true)
+                if (s.ended || phaseOf(s) != CallPhase.RINGING) break
+                ringer.start()
+                delay(ANNOUNCE_EVERY_MS)
+            }
+        }
+    }
+
+    /** Riding, a favourite calling: says who it is, counts down on the call screen, then answers. */
+    private fun startAutoAnswer(s: Session, plan: RidePlan.AutoAnswer) {
+        val at = SystemClock.elapsedRealtime() + plan.delayMs
+        update(s) { it.copy(autoAnswerAt = at) }
+        log("Riding: answering by itself in ${plan.delayMs / 1000} s")
+        s.autoAnswer = s.launch {
+            plan.text?.let { Graph.speaker.sayAndWait(it, urgent = true) }
+            val wait = at - SystemClock.elapsedRealtime()
+            if (wait > 0) delay(wait)
+            s.autoAnswer = null
+            if (s.ended || phaseOf(s) != CallPhase.RINGING) return@launch
+            if (canAnswerHandsFree()) {
+                log("Answered by itself (riding)")
+                accept()
+            } else {
+                log("Couldn't answer by itself: Android doesn't allow the mic in the background yet")
+                update(s) { it.copy(autoAnswerAt = null, notice = "Couldn't answer by itself. Open Audio Router once during a ride to allow it.") }
+                ringer.start()
+            }
+        }
+    }
+
+    /** Stops answering by itself: the phone rings as usual. */
+    fun cancelAutoAnswer() {
+        val s = session ?: return
+        val job = s.autoAnswer ?: return
+        job.cancel()
+        s.autoAnswer = null
+        update(s) { it.copy(autoAnswerAt = null) }
+        if (phaseOf(s) == CallPhase.RINGING) ringer.start()
+        log("Answering by itself cancelled")
+    }
+
+    /** The mic works for a call answered now: the call screen is showing, or ride mode holds the background mic. */
+    private fun canAnswerHandsFree(): Boolean =
+        ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+            (CallActivity.showing || Graph.ride.state.value.micReady)
+
+    /** Answers the ringing call. Call from a visible screen (Android only allows the mic from there), or with ride mode's background mic. */
     fun accept() {
         val s = session ?: return
         if (s.direction != CallDirection.INCOMING || phaseOf(s) != CallPhase.RINGING) return
         ringer.stop()
         s.ringTimeout?.cancel()
-        update(s) { it.copy(phase = CallPhase.CONNECTING) }
+        s.autoAnswer?.cancel()
+        s.autoAnswer = null
+        Graph.speaker.stopAll()
+        update(s) { it.copy(phase = CallPhase.CONNECTING, autoAnswerAt = null) }
         log("Answering")
         // Again from the visible screen: lets Android 11–12 keep the mic on with the screen off.
         CallService.start(app)
@@ -330,12 +447,12 @@ class CallManager(private val app: Application) {
                 val offer = view.offerSdp ?: error("the call has no offer")
                 val pc = createPeer(s)
                 val answer = s.negotiation.withLock {
-                    pc.setRemoteAwait(SessionDescription(SessionDescription.Type.OFFER, offer))
+                    pc.setRemoteAwait(SessionDescription(SessionDescription.Type.OFFER, remoteSdp(s, offer)))
                     s.offerRev = view.offerRev
                     s.remoteSet = true
                     flushRemote(s)
                     val created = pc.createAnswerAwait()
-                    val tuned = SessionDescription(created.type, Sdp.tuneOpus(created.description))
+                    val tuned = SessionDescription(created.type, Sdp.tuneOpus(created.description, s.lowData))
                     pc.setLocalAwait(tuned)
                     s.answerRev = view.offerRev
                     tuned
@@ -354,6 +471,19 @@ class CallManager(private val app: Application) {
                 log("Couldn't answer: ${e.message}")
                 endCall(s, "Couldn't answer: ${friendly(e)}")
             }
+        }
+    }
+
+    /** The helmet's button while it rings: answers if Android allows the mic right now, else says how. */
+    fun answerFromButton() {
+        val s = session ?: return
+        if (s.direction != CallDirection.INCOMING || phaseOf(s) != CallPhase.RINGING) return
+        if (canAnswerHandsFree()) {
+            log("Answered with the helmet's button")
+            accept()
+        } else {
+            log("Couldn't answer with the helmet's button: Android doesn't allow the mic in the background")
+            update(s) { it.copy(notice = "To answer with the helmet's button, start ride mode from the app.") }
         }
     }
 
@@ -391,7 +521,9 @@ class CallManager(private val app: Application) {
     fun setMuted(muted: Boolean) {
         val s = session ?: return
         s.micTrack?.setEnabled(!muted)
+        engine.recorder.micMuted = muted
         update(s) { it.copy(muted = muted) }
+        s.control?.send(CallControl.mute(muted))
         log(if (muted) "Mic muted" else "Mic unmuted")
     }
 
@@ -418,13 +550,20 @@ class CallManager(private val app: Application) {
         log("Network helpers: ${ice.joinToString { it.urls.firstOrNull().orEmpty() }}")
         val pc = engine.createPeer(ice, observer(s))
         s.peer = pc
+        // Before the offer/answer, so the side channel is part of it.
+        s.control = CallControl(pc, onMessage = { onControl(s, it) }, onOpen = { onControlOpen(s) })
         val (source, track) = engine.createMic()
         s.micSource = source
         s.micTrack = track
-        track.setEnabled(_state.value?.muted != true)
+        val muted = _state.value?.muted == true
+        track.setEnabled(!muted)
+        engine.recorder.micMuted = muted
         pc.addTrack(track, listOf("audio-router"))
         return pc
     }
+
+    /** The other phone's offer/answer as WebRTC should read it: with "Use less data", it caps what this phone sends. */
+    private fun remoteSdp(s: Session, sdp: String): String = if (s.lowData) Sdp.limitSending(sdp) else sdp
 
     private fun observer(s: Session) = object : PeerConnection.Observer {
         override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
@@ -540,7 +679,7 @@ class CallManager(private val app: Application) {
                 s.negotiation.withLock {
                     pc.restartIce()
                     val created = pc.createOfferAwait()
-                    val tuned = SessionDescription(created.type, Sdp.tuneOpus(created.description))
+                    val tuned = SessionDescription(created.type, Sdp.tuneOpus(created.description, s.lowData))
                     pc.setLocalAwait(tuned)
                     s.offerRev += 1
                     s.signaling.sendOffer(tuned.description, s.offerRev)
@@ -563,10 +702,10 @@ class CallManager(private val app: Application) {
                 s.negotiation.withLock {
                     val pc = s.peer
                     if (rev <= s.offerRev || pc == null) return@withLock
-                    pc.setRemoteAwait(SessionDescription(SessionDescription.Type.OFFER, sdp))
+                    pc.setRemoteAwait(SessionDescription(SessionDescription.Type.OFFER, remoteSdp(s, sdp)))
                     s.offerRev = rev
                     val created = pc.createAnswerAwait()
-                    val tuned = SessionDescription(created.type, Sdp.tuneOpus(created.description))
+                    val tuned = SessionDescription(created.type, Sdp.tuneOpus(created.description, s.lowData))
                     pc.setLocalAwait(tuned)
                     s.answerRev = rev
                     s.signaling.sendAnswer(tuned.description, rev)
@@ -591,7 +730,7 @@ class CallManager(private val app: Application) {
                     val pc = s.peer
                     // Only the answer to our latest offer fits; older ones are skipped.
                     if (rev <= s.answerRev || rev != s.offerRev || pc == null) return@withLock
-                    pc.setRemoteAwait(SessionDescription(SessionDescription.Type.ANSWER, sdp))
+                    pc.setRemoteAwait(SessionDescription(SessionDescription.Type.ANSWER, remoteSdp(s, sdp)))
                     s.answerRev = rev
                     if (!s.remoteSet) {
                         s.remoteSet = true
@@ -688,6 +827,11 @@ class CallManager(private val app: Application) {
         s.launch {
             while (isActive) {
                 router.refreshActual()
+                val route = router.status.value
+                // Noise reduction stands aside on the loudspeaker, where echo cancelling needs the raw sound.
+                engine.cleaner.speakerphone = (route.actualOutput ?: route.output)?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                val learned = engine.cleaner.hasProfile()
+                if (_state.value?.noiseLearned != learned) update(s) { it.copy(noiseLearned = learned) }
                 delay(1000)
             }
         }
@@ -714,6 +858,9 @@ class CallManager(private val app: Application) {
         log("Call ended: $reason")
         s.jobs.forEach { it.cancel() }
         s.signaling.close()
+        if (s.recordFile != null) stopMyRecording(s, "the call ended")
+        s.control?.close()
+        s.control = null
         if (session === s) {
             session = null
             network.stop()
@@ -737,14 +884,252 @@ class CallManager(private val app: Application) {
             }
         }
 
-        _state.update { if (it?.callId == s.callId) it.copy(phase = CallPhase.ENDED, endReason = reason, quality = null) else it }
+        val connectedAt = _state.value?.takeIf { it.callId == s.callId }?.connectedAt
+        val outcome = outcomeOf(s, reason, connected = connectedAt != null)
+        Graph.chats.logCall(
+            s.peerId,
+            outgoing = s.direction == CallDirection.OUTGOING,
+            outcome = outcome,
+            durationMs = connectedAt?.let { SystemClock.elapsedRealtime() - it },
+        )
+        // Not answered: offer a voice message instead (messages wait on the server until they open the app).
+        val voicemail = s.direction == CallDirection.OUTGOING && connectedAt == null && canMessage(s.peerId) &&
+            (outcome in VOICEMAIL_OUTCOMES || reason.startsWith("${s.peerName} can't get calls"))
+        _state.update {
+            if (it?.callId == s.callId) {
+                it.copy(
+                    phase = CallPhase.ENDED,
+                    endReason = reason,
+                    quality = null,
+                    autoAnswerAt = null,
+                    recording = RecordState.NONE,
+                    recordingSince = null,
+                    noiseLearning = false,
+                    offerVoicemail = voicemail,
+                )
+            } else {
+                it
+            }
+        }
         scope.launch {
-            delay(ENDED_LINGER_MS)
+            delay(if (voicemail) VOICEMAIL_LINGER_MS else ENDED_LINGER_MS)
             _state.update { if (it?.callId == s.callId) null else it }
         }
     }
 
+    /** Closes the "call ended" screen now (e.g. after choosing to leave a voice message). */
+    fun dismissEnded() {
+        _state.update { if (it?.phase == CallPhase.ENDED) null else it }
+    }
+
+    private fun canMessage(peer: String): Boolean =
+        Graph.chats.summaries.value?.firstOrNull { it.contact.uid == peer }?.contact?.let { it.key != null && !it.removed } == true
+
+    // ---------------------------------------------------------------- the side channel
+
+    private fun onControlOpen(s: Session) {
+        if (s.ended || session !== s || s.helloSent) return
+        s.helloSent = true
+        val muted = _state.value?.muted == true
+        s.control?.send(CallControl.hi(muted = muted, riding = Graph.ride.state.value.active))
+        // Keeps them up to date when ride mode starts or stops mid-call.
+        s.launch {
+            Graph.ride.state.map { it.active }.distinctUntilChanged().drop(1).collect { s.control?.send(CallControl.riding(it)) }
+        }
+    }
+
+    private fun onControl(s: Session, msg: JSONObject) {
+        if (s.ended || session !== s) return
+        when (msg.optString("t")) {
+            "hi" -> {
+                if (_state.value?.peerControls != true) log("${s.peerName}'s app talks over the call's side channel (v${msg.optInt("v")})")
+                update(s) { it.copy(peerControls = true, peerMuted = msg.optBoolean("muted"), peerRiding = msg.optBoolean("riding")) }
+            }
+            "mute" -> update(s) { it.copy(peerMuted = msg.optBoolean("on")) }
+            "riding" -> update(s) { it.copy(peerRiding = msg.optBoolean("on")) }
+            "rec" -> onRecordMessage(s, msg.optString("a"))
+        }
+    }
+
+    // ---------------------------------------------------------------- recording (only if both agree)
+
+    /** Asks the other person to agree to recording the call. Returns why it can't, or null. */
+    fun requestRecording(): String? {
+        val s = session ?: return "There's no call to record."
+        val st = _state.value ?: return "There's no call to record."
+        if (st.phase != CallPhase.ACTIVE && st.phase != CallPhase.RECONNECTING) return "Recording can start once the call is connected."
+        if (!st.peerControls) return "${s.peerName}'s Audio Router is too old to agree to recording. Ask them to update it."
+        if (st.recording != RecordState.NONE) return null
+        if (s.control?.send(CallControl.rec("ask")) != true) return "Couldn't reach ${s.peerName}'s phone. Try again."
+        log("Asked ${s.peerName} to agree to recording")
+        update(s) { it.copy(recording = RecordState.ASKING, notice = null) }
+        s.recordAsk?.cancel()
+        s.recordAsk = s.launch {
+            delay(RECORD_ASK_MS)
+            if (_state.value?.recording == RecordState.ASKING) {
+                s.control?.send(CallControl.rec("stop"))
+                update(s) { it.copy(recording = RecordState.NONE, notice = "${s.peerName} didn't answer, so the call isn't being recorded.") }
+                log("No answer about recording")
+            }
+        }
+        return null
+    }
+
+    /** Your answer when they asked to record. */
+    fun answerRecording(allow: Boolean) {
+        val s = session ?: return
+        if (_state.value?.recording != RecordState.ASKED) return
+        s.recordAsk?.cancel()
+        s.control?.send(CallControl.rec(if (allow) "yes" else "no"))
+        if (allow) {
+            log("You agreed to ${s.peerName} recording the call")
+            update(s) { it.copy(recording = RecordState.PEER_RECORDING, recordingSince = SystemClock.elapsedRealtime()) }
+        } else {
+            log("You said no to recording")
+            update(s) { it.copy(recording = RecordState.NONE) }
+        }
+    }
+
+    /** Stops the recording (yours, or asks them to stop theirs), or takes back your request. */
+    fun stopRecording() {
+        val s = session ?: return
+        when (_state.value?.recording) {
+            RecordState.RECORDING -> stopMyRecording(s, "you stopped it")
+            RecordState.PEER_RECORDING, RecordState.ASKING -> Unit
+            else -> return
+        }
+        s.recordAsk?.cancel()
+        s.control?.send(CallControl.rec("stop"))
+        update(s) { it.copy(recording = RecordState.NONE, recordingSince = null) }
+    }
+
+    private fun onRecordMessage(s: Session, action: String) {
+        val now = _state.value?.recording ?: return
+        when (action) {
+            "ask" -> when (now) {
+                RecordState.NONE -> {
+                    log("${s.peerName} asks to record the call")
+                    update(s) { it.copy(recording = RecordState.ASKED) }
+                    s.recordAsk?.cancel()
+                    // They give up after RECORD_ASK_MS and say so; this is in case that never arrives.
+                    s.recordAsk = s.launch {
+                        delay(RECORD_ASK_MS + 5_000)
+                        if (_state.value?.recording == RecordState.ASKED) update(s) { it.copy(recording = RecordState.NONE) }
+                    }
+                }
+                // You asked too, or you're recording already: they get their copy as well.
+                RecordState.ASKING, RecordState.RECORDING -> s.control?.send(CallControl.rec("yes"))
+                RecordState.ASKED, RecordState.PEER_RECORDING -> Unit
+            }
+            "yes" -> if (now == RecordState.ASKING) startMyRecording(s)
+            "no" -> if (now == RecordState.ASKING) {
+                s.recordAsk?.cancel()
+                log("${s.peerName} said no to recording")
+                update(s) { it.copy(recording = RecordState.NONE, notice = "${s.peerName} didn't agree to recording the call.") }
+            }
+            "on" -> {
+                if (now == RecordState.NONE || now == RecordState.ASKED) {
+                    s.recordAsk?.cancel()
+                    update(s) { it.copy(recording = RecordState.PEER_RECORDING, recordingSince = SystemClock.elapsedRealtime()) }
+                }
+                if (!s.peerRecordNoted) {
+                    s.peerRecordNoted = true
+                    log("${s.peerName} is recording the call")
+                    Graph.chats.note(s.peerId, "${s.peerName} recorded this call, with your OK.")
+                }
+            }
+            "stop" -> {
+                s.recordAsk?.cancel()
+                when (now) {
+                    RecordState.RECORDING -> {
+                        stopMyRecording(s, "${s.peerName} stopped it")
+                        update(s) { it.copy(recording = RecordState.NONE, recordingSince = null, notice = "${s.peerName} stopped the recording.") }
+                    }
+                    RecordState.NONE -> Unit
+                    else -> update(s) { it.copy(recording = RecordState.NONE, recordingSince = null) }
+                }
+            }
+        }
+    }
+
+    private fun startMyRecording(s: Session) {
+        s.recordAsk?.cancel()
+        val file = Recordings.newFile(app)
+        if (!engine.recorder.start(file)) {
+            s.control?.send(CallControl.rec("stop"))
+            update(s) { it.copy(recording = RecordState.NONE, notice = "Couldn't start recording on this phone.") }
+            return
+        }
+        s.recordFile = file
+        s.recordStartedAt = System.currentTimeMillis()
+        s.control?.send(CallControl.rec("on"))
+        update(s) { it.copy(recording = RecordState.RECORDING, recordingSince = SystemClock.elapsedRealtime(), notice = null) }
+        log("Recording the call (${s.peerName} agreed)")
+    }
+
+    /** Stops your recording and keeps it, with a note in the chat. Finishes even if the call ends meanwhile. */
+    private fun stopMyRecording(s: Session, why: String) {
+        val file = s.recordFile ?: return
+        s.recordFile = null
+        val startedAt = s.recordStartedAt
+        log("Recording stopped: $why")
+        scope.launch {
+            val durationMs = engine.recorder.stop()
+            if (durationMs == null || durationMs < MIN_RECORDING_MS) {
+                withContext(Dispatchers.IO) { file.delete() }
+                log("Nothing worth keeping was recorded")
+                return@launch
+            }
+            withContext(Dispatchers.IO) { Recordings.save(Recording(file, s.peerId, s.peerName, startedAt, durationMs)) }
+            Graph.chats.note(s.peerId, "You recorded this call (${clock(durationMs)}). It's in Settings, Recordings.")
+            log("Recording saved (${clock(durationMs)})")
+        }
+    }
+
+    // ---------------------------------------------------------------- noise reduction
+
+    /** Listens to the noise around you for 3 s (stay quiet) and keeps it for this mic. Turns noise reduction on. */
+    fun learnNoise() {
+        val s = session ?: return
+        if (phaseOf(s) !in LIVE_PHASES) return
+        if (!Graph.sound.current.noiseReduction) Graph.sound.update { it.copy(noiseReduction = true) }
+        engine.cleaner.onLearned = {
+            scope.launch {
+                log("Learned the noise around you")
+                update(s) { it.copy(noiseLearning = false, noiseLearned = true) }
+            }
+        }
+        engine.cleaner.learn()
+        update(s) { it.copy(noiseLearning = true) }
+        log("Learning the noise: stay quiet for a moment")
+        s.launch {
+            delay(LEARN_GIVE_UP_MS)
+            if (_state.value?.noiseLearning == true) {
+                update(s) { it.copy(noiseLearning = false, notice = "Couldn't hear the mic to learn the noise. Try again in a moment.") }
+            }
+        }
+    }
+
+    /** Drops the noise learned for this mic (it still follows the noise by itself). */
+    fun forgetNoise() {
+        val s = session ?: return
+        engine.cleaner.forget()
+        update(s) { it.copy(noiseLearned = false) }
+        log("Forgot the learned noise for this mic")
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /** How the call went, for the chat history (see Chats.logCall), from the reason [finish] got. */
+    private fun outcomeOf(s: Session, reason: String, connected: Boolean): String = when {
+        connected -> "ended"
+        reason == "Missed call" -> "missed"
+        reason == "Declined" || reason == "${s.peerName} declined" -> "declined"
+        reason == "No answer" -> "no_answer"
+        reason == "Cancelled" -> "cancelled"
+        reason == "${s.peerName} is on another call" -> "busy"
+        else -> "failed"
+    }
 
     private fun phaseOf(s: Session): CallPhase? = _state.value?.takeIf { it.callId == s.callId }?.phase
 
@@ -768,7 +1153,7 @@ class CallManager(private val app: Application) {
      * A running Routing Lab test holds the phone's call audio. Stop it and wait until it has
      * handed the audio back: its clean-up would otherwise undo the call's routing.
      */
-    private suspend fun stopLabTest() {
+    internal suspend fun stopLabTest() {
         if (LabState.status.value.phase == LabPhase.IDLE) return
         log("Stopping the Routing Lab test first")
         runCatching { app.startService(LabAudioService.stopIntent(app)) }
@@ -783,6 +1168,8 @@ class CallManager(private val app: Application) {
         "fcm_auth" -> "Firebase refused the server's key. See server/README.md, troubleshooting."
         else -> "Firebase didn't take it ($reason). Try again in a moment."
     }
+
+    private fun clock(ms: Long): String = String.format(Locale.US, "%d:%02d", ms / 60_000, ms / 1000 % 60)
 
     private fun friendly(e: Exception): String = when (e) {
         is ServerError -> when (e.code) {
@@ -814,7 +1201,15 @@ class CallManager(private val app: Application) {
         const val RESTART_RETRY_MS = 10_000L
         const val RESTART_MIN_GAP_MS = 5_000L
         const val STALE_CALL_MS = 60_000L
+        const val RIDE_PLAN_TIMEOUT_MS = 1_500L
+        const val ANNOUNCE_EVERY_MS = 9_000L
         const val ENDED_LINGER_MS = 1_500L
+        const val VOICEMAIL_LINGER_MS = 10_000L
+        val VOICEMAIL_OUTCOMES = setOf("no_answer", "declined", "busy")
+        val LIVE_PHASES = setOf(CallPhase.CONNECTING, CallPhase.ACTIVE, CallPhase.RECONNECTING)
+        const val RECORD_ASK_MS = 30_000L
+        const val MIN_RECORDING_MS = 1_000L
+        const val LEARN_GIVE_UP_MS = 7_000L
         const val STATS_INTERVAL_MS = 2_000L
         const val CREATE_RETRIES = 2
         const val CREATE_WAIT_MS = 15_000L
