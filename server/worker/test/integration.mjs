@@ -232,7 +232,7 @@ const view = (user, callId) => api('GET', `/v1/calls/${callId}`, { user });
 
 async function scenarios(upstream, upstreamUrl) {
   const health = await api('GET', '/');
-  check('health', () => assert.deepEqual(health.body, { ok: true, service: 'audio-router', version: 4, push: true, turn: true }));
+  check('health', () => assert.deepEqual(health.body, { ok: true, service: 'audio-router', version: 5, push: true, turn: true }));
 
   // Sign-up
   const badName = await api('POST', '/v1/register', { body: { name: ' ' } });
@@ -526,6 +526,28 @@ async function scenarios(upstream, upstreamUrl) {
   ra.ws.close(1000, 'bye');
 
   // Nothing secret ever left the server.
+  // A ride shared live
+  const liveId = newCallId();
+  const shared = await api('POST', '/v1/live', { user: alice, body: { liveId, to: [bob.uid, carol.uid] } });
+  check('live created', () => assert.deepEqual(shared.body.live.followers.map((f) => [f.name, f.watching]), [['Bob', false], ['Carol', false]]));
+  const rider = await openSocket(alice, liveId, undefined, 'live');
+  await waitFor('live rider hello', () => rider.messages.some((m) => m.t === 'hi' && m.next === 0));
+  rider.ws.send(JSON.stringify({ t: 'track', n: 0, d: 'line-0' }));
+  await waitFor('live piece kept', () => rider.messages.some((m) => m.t === 'ok' && m.n === 0));
+  const viewer = await openSocket(bob, liveId, undefined, 'live');
+  await waitFor('live follower gets the line', () => viewer.messages.some((m) => m.t === 'ready'));
+  check('live backlog', () => assert.deepEqual(viewer.messages.map((m) => m.t), ['hi', 'track', 'ready']));
+  await waitFor('live rider sees who watches', () => rider.messages.some((m) => m.t === 'live' && m.live.followers[0].watching));
+  rider.ws.send(JSON.stringify({ t: 'pos', d: 'here' }));
+  await waitFor('live position', () => viewer.messages.some((m) => m.t === 'pos' && m.d === 'here'));
+  const outsider = await upgrade(`/v1/live/${newCallId()}/ws`, { Authorization: `Bearer ${bob.uid}.${bob.secret}` });
+  check('live 404', () => assert.deepEqual(outsider, { status: 404, body: { error: 'no_such_live' } }));
+  rider.ws.send(JSON.stringify({ t: 'end' }));
+  await waitFor('live ended for all', () => viewer.closed?.code === 1000 && rider.closed?.code === 1000);
+  check('live ended message', () => assert.equal(viewer.messages.at(-1).t, 'ended'));
+  const after = await upgrade(`/v1/live/${liveId}/ws`, { Authorization: `Bearer ${bob.uid}.${bob.secret}` });
+  check('live gone afterwards', () => assert.equal(after.status, 404));
+
   check('no tokens or secrets in replies', () => {
     for (const s of [a1, b1, b2, late, timeoutSocket]) {
       const text = JSON.stringify(s.messages);

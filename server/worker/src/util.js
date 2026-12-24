@@ -3,13 +3,15 @@
 export const ENC = new TextEncoder();
 
 // 3: contacts, messages, files, rooms and status. 4: pushes for them that Google accepts.
+// 5: rides shared live.
 // The app reads it from GET / and asks for a redeploy when the server is older than it needs.
-export const SERVER_VERSION = 4;
+export const SERVER_VERSION = 5;
 
 export const UID_RE = /^[A-Za-z0-9_-]{22}$/; // base64url of 16 random bytes
 export const SECRET_RE = /^[A-Za-z0-9_-]{43}$/; // base64url of 32 random bytes
 export const CALL_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 export const ROOM_ID_RE = CALL_ID_RE;
+export const LIVE_ID_RE = CALL_ID_RE;
 export const MSG_ID_RE = /^[A-Za-z0-9_-]{16,32}$/; // chosen by the sending phone
 export const BLOB_ID_RE = UID_RE; // chosen by the server
 // A phone's public key for end-to-end encrypted messages: base64url of an X.509
@@ -178,4 +180,8 @@ export function inboxStub(env, uid) {
 
 export function roomStub(env, roomId) {
   return env.ROOMS.get(env.ROOMS.idFromName(`room:${roomId}`));
+}
+
+export function liveStub(env, liveId) {
+  return env.LIVES.get(env.LIVES.idFromName(`live:${liveId}`));
 }

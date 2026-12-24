@@ -14,7 +14,7 @@ workers_dev = true
 # Durable Objects (SQLite-backed, which the Workers Free plan includes).
 # DIRECTORY: one object with every user and their contacts. CALLS: one object per call.
 # INBOX: one object per person, holding encrypted messages and files until their phone has them.
-# ROOMS: one object per group call or group ride.
+# ROOMS: one object per group call or group ride. LIVES: one object per ride shared live.
 [[durable_objects.bindings]]
 name = "DIRECTORY"
 class_name = "Directory"
@@ -31,6 +31,10 @@ class_name = "Inbox"
 name = "ROOMS"
 class_name = "Room"
 
+[[durable_objects.bindings]]
+name = "LIVES"
+class_name = "Live"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Directory", "Call"]
@@ -38,6 +42,10 @@ new_sqlite_classes = ["Directory", "Call"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["Inbox", "Room"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Live"]
 
 # Workers Logs (free tier) for debugging in the dashboard. Authorization headers are
 # redacted by Cloudflare, and the Worker itself never logs tokens or secrets.

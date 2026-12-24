@@ -2,7 +2,7 @@
   "name": "audio-router-worker",
   "version": "2.0.0",
   "private": true,
-  "description": "Cloudflare Worker for Audio Router: sign-in, people list, call setup (Durable Objects), FCM ring pushes and TURN credentials",
+  "description": "Cloudflare Worker for Taillight: sign-in, people list, call setup (Durable Objects), FCM ring pushes and TURN credentials",
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",

@@ -1,5 +1,6 @@
 /**
- * Audio Router Worker (Cloudflare Workers Free plan).
+ * The server of Taillight, a Cloudflare Worker (Free plan). The app was called Audio Router up to
+ * version 0.6; the names inside (addresses, headers, link scheme) stayed as they were.
  *
  * Cloudflare does sign-in, contacts, messages, call and group-call setup; Firebase is used only
  * to send the pushes that wake a phone (FCM).
@@ -29,6 +30,9 @@
  *   GET  /v1/rooms/{id}          -> {"room":RoomView}
  *   POST /v1/rooms/{id}          {"type":"invite","invite":[uids]} -> {"room"}
  *   GET  /v1/rooms/{id}/ws       WebSocket for a group call or ride (see room.js)
+ *   POST /v1/live                {"liveId","to":[uids]} -> {"live":LiveView}: shares a ride with these contacts
+ *   POST /v1/live/{id}           {"type":"add","to":[uids]} | {"type":"remove","uid"} | {"type":"end"}, the rider only
+ *   GET  /v1/live/{id}/ws        ?from=<piece>, WebSocket for the rider and the followers (see live.js)
  *
  * Every /v1 request except register needs "Authorization: Bearer <uid>.<secret>". People can
  * only call, message and invite their contacts.
@@ -39,7 +43,8 @@
  * Secrets: FIREBASE_SERVICE_ACCOUNT (the whole service-account JSON file), TURN_KEY_ID,
  * TURN_KEY_API_TOKEN. Optional vars for tests: FCM_BASE_URL, OAUTH_TOKEN_URL, TURN_BASE_URL.
  * Durable Objects: DIRECTORY (class Directory, one object), CALLS (class Call, one per call),
- * INBOX (class Inbox, one per person) and ROOMS (class Room, one per group call or ride).
+ * INBOX (class Inbox, one per person), ROOMS (class Room, one per group call or ride) and
+ * LIVES (class Live, one per ride shared live).
  * Push tokens and secrets are never logged or sent back.
  */
 
@@ -47,7 +52,9 @@ import { Call, MAX_SDP, UID_HEADER } from './call.js';
 import { Directory, STATUSES } from './directory.js';
 import { contactPush, messagePush, roomPush, sendFcm, serviceAccount, validationMessage } from './fcm.js';
 import { Inbox, KINDS as MESSAGE_KINDS, MAX_BLOB, MAX_BODY as MAX_MESSAGE_BODY } from './inbox.js';
+import { Live, MAX_FOLLOWERS, UID_HEADER as LIVE_UID_HEADER } from './live.js';
 import { Room, KINDS as ROOM_KINDS, MAX_MEMBERS, UID_HEADER as ROOM_UID_HEADER } from './room.js';
+import { ICON } from './icon.js';
 import { iceServers, turnConfigured } from './turn.js';
 import {
   BLOB_ID_RE,
@@ -57,6 +64,7 @@ import {
   KEY_RE,
   MAX_PUSH_TOKEN,
   SERVER_VERSION,
+  LIVE_ID_RE,
   MSG_ID_RE,
   ROOM_ID_RE,
   SECRET_RE,
@@ -68,6 +76,7 @@ import {
   fail,
   inboxStub,
   json,
+  liveStub,
   normalizeCode,
   randomId,
   readBody,
@@ -78,8 +87,9 @@ import {
 
 // Only handlers and Durable Object classes may be exported from this module (workerd refuses
 // anything else at startup), so constants live in the other modules.
-export { Call, Directory, Inbox, Room };
+export { Call, Directory, Inbox, Live, Room };
 
+const APP_NAME = 'Taillight'; // as people see it, on the page behind an invitation link
 const MAX_BODY = 128 * 1024; // characters; the largest body is a batch of 20 candidates
 const AUTH_CACHE_MS = 10 * 60 * 1000;
 const AUTH_CACHE_MAX = 1000;
@@ -108,6 +118,9 @@ const ROUTES = [
   { pattern: /^\/v1\/rooms$/, methods: ['POST'], handler: createRoom },
   { pattern: /^\/v1\/rooms\/([^/]+)$/, methods: ['GET', 'POST'], handler: roomRequest },
   { pattern: /^\/v1\/rooms\/([^/]+)\/ws$/, methods: ['GET'], handler: roomSocket },
+  { pattern: /^\/v1\/live$/, methods: ['POST'], handler: createLive },
+  { pattern: /^\/v1\/live\/([^/]+)$/, methods: ['POST'], handler: changeLive },
+  { pattern: /^\/v1\/live\/([^/]+)\/ws$/, methods: ['GET'], handler: liveSocket },
 ];
 
 export default {
@@ -174,20 +187,23 @@ function addPage(request, env, code) {
   const clean = normalizeCode(code);
   const shown = clean ? `${clean.slice(0, 4)}-${clean.slice(4)}` : null;
   const body = clean
-    ? `<h1>Add me on Audio Router</h1>
+    ? `<h1>Add me on ${APP_NAME}</h1>
        <p>Friend code</p><p class="code">${shown}</p>
-       <p><a class="button" href="intent://add/${clean}#Intent;scheme=audiorouter;end">Open in Audio Router</a></p>
-       <p class="small">If the button does nothing: open Audio Router, tap <b>Add people</b> and type the code.
-       No app yet? Ask the person who sent this link for it.</p>`
-    : `<h1>Audio Router</h1><p>This link isn't a valid friend code.</p>`;
+       <p><a class="button" href="intent://add/${clean}#Intent;scheme=audiorouter;end">Open in ${APP_NAME}</a></p>
+       <p class="small">If the button does nothing: open the app, tap <b>Add people</b> and type the code.
+       (Before its new name the app was called Audio Router.)</p>
+       <p class="small">No app yet? Ask the person who sent this link for it.</p>`
+    : `<h1>${APP_NAME}</h1><p>This link isn't a valid friend code.</p>`;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<title>Add me on Audio Router</title><style>
-body{font-family:system-ui,sans-serif;margin:0;padding:32px 20px;text-align:center;background:#f4f6fc;color:#1b1f33}
-h1{font-size:22px}.code{font-size:34px;font-weight:700;letter-spacing:3px;margin:4px 0 24px}
-.button{display:inline-block;background:#3b63d6;color:#fff;padding:14px 26px;border-radius:24px;text-decoration:none;font-weight:600}
-.small{font-size:14px;color:#555;max-width:420px;margin:24px auto}</style></head>
-<body>${body}</body></html>`;
+<title>Add me on ${APP_NAME}</title><style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;margin:0;padding:40px 20px;text-align:center;background:#f5f3fc;color:#1d1a33}
+h1{font-size:24px;margin:20px 0 28px}p{margin:0}.code{font-size:34px;font-weight:700;letter-spacing:3px;margin:4px 0 28px}
+.button{display:inline-block;background:#4a2c9a;color:#fff;padding:15px 30px;border-radius:28px;text-decoration:none;font-weight:600}
+.small{font-size:14px;line-height:1.5;color:#5c5872;max-width:400px;margin:22px auto 0}
+@media(prefers-color-scheme:dark){body{background:#14112a;color:#f1eeff}.small{color:#b3adcf}.button{background:#6a45c9}}</style></head>
+<body>${ICON}${body}</body></html>`;
   return new Response(html, {
     status: clean ? 200 : 404,
     headers: {
@@ -566,9 +582,57 @@ async function roomSocket(request, env, roomId, url) {
   return roomStub(env, roomId).fetch(new Request(url.toString(), { method: 'GET', headers }));
 }
 
-function inviteList(value) {
+// ---------------------------------------------------------------------------
+// Rides shared live: POST /v1/live, POST /v1/live/{id}, GET /v1/live/{id}/ws
+
+async function createLive(request, env) {
+  const uid = await authenticate(request, env);
+  const body = await readBody(request, MAX_BODY);
+  if (typeof body.liveId !== 'string' || !LIVE_ID_RE.test(body.liveId)) throw fail(400, 'bad_request');
+  const lookup = await directoryStub(env).roomTargets(uid, inviteList(body.to, MAX_FOLLOWERS));
+  if (!lookup) throw unauthorized();
+  const result = await liveStub(env, body.liveId).create({
+    liveId: body.liveId,
+    rider: lookup.me,
+    followers: lookup.targets.map(({ uid: u, name }) => ({ uid: u, name })),
+  });
+  return json(result.status, result.body);
+}
+
+// {"type":"add","to":[uids]}, {"type":"remove","uid"} or {"type":"end"}
+async function changeLive(request, env, liveId) {
+  const uid = await authenticate(request, env);
+  if (!LIVE_ID_RE.test(liveId)) throw fail(404, 'no_such_live');
+  const { type, to, uid: other } = await readBody(request, MAX_BODY);
+  const change = { type };
+  if (type === 'add') {
+    const lookup = await directoryStub(env).roomTargets(uid, inviteList(to, MAX_FOLLOWERS));
+    if (!lookup) throw unauthorized();
+    change.followers = lookup.targets.map(({ uid: u, name }) => ({ uid: u, name }));
+  } else if (type === 'remove') {
+    if (typeof other !== 'string' || !UID_RE.test(other)) throw fail(400, 'bad_request');
+    change.other = other;
+  } else if (type !== 'end') {
+    throw fail(400, 'bad_request');
+  }
+  const result = await liveStub(env, liveId).change(uid, change);
+  return json(result.status, result.body);
+}
+
+// GET /v1/live/{id}/ws?from=<first piece wanted>
+async function liveSocket(request, env, liveId, url) {
+  if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') throw fail(426, 'upgrade_required');
+  const uid = await authenticate(request, env);
+  if (!LIVE_ID_RE.test(liveId)) throw fail(404, 'no_such_live');
+  const headers = new Headers(request.headers);
+  headers.delete('Authorization');
+  headers.set(LIVE_UID_HEADER, uid); // the Live object trusts only this, set after authentication
+  return liveStub(env, liveId).fetch(new Request(url.toString(), { method: 'GET', headers }));
+}
+
+function inviteList(value, max = MAX_MEMBERS) {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > MAX_MEMBERS || value.some((u) => typeof u !== 'string' || !UID_RE.test(u))) {
+  if (!Array.isArray(value) || value.length > max || value.some((u) => typeof u !== 'string' || !UID_RE.test(u))) {
     throw fail(400, 'bad_request');
   }
   return value;

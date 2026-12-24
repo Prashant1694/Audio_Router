@@ -1,15 +1,16 @@
-# Audio Router server
+# The Taillight server
 
-The free backend for Audio Router:
+The free backend for Taillight (called Audio Router up to version 0.6; the Worker keeps its name, `audio-router`, so its address stays the same):
 
 - **Cloudflare Worker, Free plan (`worker\`):**
   - sign-up, and contacts by friend code;
   - messages and files, which the phones encrypt end to end: the server keeps them only until the other phone has them (at most 30 days) and can't read them;
   - call setup (offer/answer and ICE candidates over a WebSocket) and call timeouts;
   - group calls and group rides (who's in, and passing their connection details between the phones);
+  - live rides: passing the rider's position on to the people they chose. The phones encrypt it, so the server can't read it, and it's deleted when the ride ends;
   - TURN relay credentials.
 
-  It keeps its data in four Durable Objects, which `npx wrangler deploy` creates for you. The API is described at the top of `worker\src\index.js`.
+  It keeps its data in five kinds of Durable Objects, which `npx wrangler deploy` creates for you. The API is described at the top of `worker\src\index.js`.
 - **Firebase, Spark plan (no card):** used **only** to send the push notifications that wake a phone for a call, a message or an invitation (Firebase Cloud Messaging). You don't need Firestore or Firebase Authentication.
 
 The commands are for Windows PowerShell, starting in the repo folder.
@@ -55,7 +56,7 @@ That's all for Firebase. Don't set up Firestore or Authentication.
    The first command sends the whole key file without showing it. If it says `Cannot find path`, the path is wrong and the secret was saved empty: fix the path and run it again. Each of the last two then shows `Enter a secret value:`. Paste the value from the Cloudflare dashboard there (the key ID, then the API token) and press Enter. It stays hidden as you paste. If you skipped the TURN key, skip those two commands.
 5. **Health check:** open your URL in a browser, for example `https://audio-router.<your-subdomain>.workers.dev/`. You should see:
    ```
-   {"ok":true,"service":"audio-router","version":4,"push":true,"turn":true}
+   {"ok":true,"service":"audio-router","version":5,"push":true,"turn":true}
    ```
    - `"push":false` means the `FIREBASE_SERVICE_ACCOUNT` secret is missing or isn't the whole key file. Run the `Get-Content` command again.
    - `"turn":false` means the TURN secrets aren't set. Calls still work, with STUN only.
@@ -67,14 +68,14 @@ That's all for Firebase. Don't set up Firestore or Authentication.
 
 ## What the free plans cover
 
-- **Cloudflare Workers Free:** 100,000 requests a day, plus Durable Objects with SQLite storage (100,000 requests a day and 5 GB). A call uses a few dozen requests and a message a few, so this is far more than one family or group of friends needs. Group rides keep a connection open, but its keep-alive pings don't count. Messages and files waiting to be delivered use the storage (each person's waiting files are capped at 64 MB). If a daily limit is reached, requests fail until midnight UTC. The Free plan never charges you.
+- **Cloudflare Workers Free:** 100,000 requests a day, plus Durable Objects with SQLite storage (100,000 requests a day and 5 GB). A call uses a few dozen requests and a message a few, so this is far more than one family or group of friends needs. Group rides and live rides keep a connection open, but its keep-alive pings don't count, and the positions of a live ride count as one request for every 20. Messages and files waiting to be delivered use the storage (each person's waiting files are capped at 64 MB). If a daily limit is reached, requests fail until midnight UTC. The Free plan never charges you.
 - **Cloudflare TURN:** the first 1,000 GB a month are free. Most calls connect directly and don't use TURN at all; a relayed voice call uses roughly 90 to 175 MB an hour, so 1,000 GB is about 5,700 to 11,000 relayed hours.
 - **Firebase Spark:** push notifications (FCM) are free.
 - The server holds at most 500 people. Anyone who has your server URL can sign up, but they can only reach people who added them with a friend code. Share the app only with people you know.
 
 ## Updates and troubleshooting
 
-- **Changed the Worker code, or got a new version of the app?** Run `npx wrangler deploy` again in `server\worker`. The secrets and all data stay. The health check then shows `"version":4`. With version 3, calls ring but messages, new contacts and group invitations only show once the app is opened. With anything older, the app's People tab says "The server needs updating".
+- **Changed the Worker code, or got a new version of the app?** Run `npx wrangler deploy` again in `server\worker`. The secrets and all data stay. The health check then shows `"version":5`. With version 4, everything works except live rides. With version 3, calls ring but messages, new contacts and group invitations only show once the app is opened. With anything older, the app's People tab says "The server needs updating".
 - **Updating from version 1 (everyone listed, calls only):** the deploy adds the message and group objects by itself. Accounts carry over, and on a server with at most 60 people, everyone already signed up becomes contacts with everyone else, so existing groups keep working. New people are added with friend codes.
 - **Typed a wrong secret value?** In `server\worker`, run the same `npx wrangler secret put` command again and paste the right value. It replaces the old one and the Worker uses it right away, so there's nothing to delete or redeploy. `npx wrangler secret list` shows which secrets are set (names only, never values). `npx wrangler secret delete NAME` removes a secret you named wrongly.
 - **Is TURN working?** Run `npx wrangler tail` in `server\worker`, then make a call. A line with `TURN unavailable` means the TURN key ID or API token is wrong: enter it again as above.

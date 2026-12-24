@@ -433,6 +433,7 @@ test('GET /add/{code}: a page that opens the app', async () => {
   assert.equal(res.res.headers.get('Content-Type'), 'text/html; charset=utf-8');
   assert.ok(res.text.includes('intent://add/ABCD2345#Intent;scheme=audiorouter;end'));
   assert.ok(res.text.includes('ABCD-2345'));
+  assert.ok(res.text.includes('<h1>Add me on Taillight</h1>') && res.text.includes('<svg '));
   assert.ok(res.res.headers.get('Content-Security-Policy').includes("default-src 'none'"));
   const bad = await call(env, 'GET', '/add/%3Cscript%3E');
   assert.equal(bad.status, 404);

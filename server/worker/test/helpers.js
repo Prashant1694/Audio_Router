@@ -14,6 +14,7 @@ export const callModule = await import('../src/call.js');
 export const directoryModule = await import('../src/directory.js');
 export const inboxModule = await import('../src/inbox.js');
 export const roomModule = await import('../src/room.js');
+export const liveModule = await import('../src/live.js');
 
 export const PROJECT_ID = 'audio-router-test';
 export const BASE = 'https://audio-router.test';
@@ -187,6 +188,7 @@ export function makeEnv(vars = {}) {
   env.CALLS = namespace(callModule.Call, env);
   env.INBOX = namespace(inboxModule.Inbox, env);
   env.ROOMS = namespace(roomModule.Room, env);
+  env.LIVES = namespace(liveModule.Live, env);
   return env;
 }
 
