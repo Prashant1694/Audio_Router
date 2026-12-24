@@ -41,6 +41,10 @@ export function serviceAccount(env) {
   return account.value;
 }
 
+// The data of a push must not use the names Google keeps for itself: 'from', 'message_type', or
+// anything starting with 'google' or 'gcm'. FCM refuses the whole push for one.
+// https://firebase.google.com/docs/cloud-messaging/customize-messages/set-message-type
+
 export function ringMessage(call, token) {
   return pushMessage('ring', call, token, '30s');
 }
@@ -53,6 +57,10 @@ export function cancelMessage(call, token) {
 // Longer ones the phone fetches from its inbox.
 export const MAX_PUSH_BODY = 2800;
 
+// How long Google keeps a push for a phone that's switched off or offline: the most it allows
+// (28 days), about as long as the message itself waits in the inbox.
+const MESSAGE_TTL = '2419200s';
+
 // A new message or receipt. The body is end-to-end encrypted; the phone decrypts it.
 // Messages wake the phone (high priority, they show a notification); receipts don't need to.
 export function messagePush(token, m) {
@@ -60,21 +68,21 @@ export function messagePush(token, m) {
     type: m.kind === 'rcpt' ? 'rcpt' : 'msg',
     id: m.id,
     seq: String(m.seq),
-    from: m.from,
+    sender: m.from,
     fromName: m.fromName || '',
     ts: String(m.ts),
   };
   if (m.blob) data.blob = m.blob;
   if (typeof m.body === 'string' && m.body.length <= MAX_PUSH_BODY) data.body = m.body;
   else data.fetch = '1';
-  return { token, data, android: { priority: m.kind === 'rcpt' ? 'NORMAL' : 'HIGH', ttl: '86400s' } };
+  return { token, data, android: { priority: m.kind === 'rcpt' ? 'NORMAL' : 'HIGH', ttl: MESSAGE_TTL } };
 }
 
 // Someone entered your friend code: you are now contacts.
 export function contactPush(token, from) {
   return {
     token,
-    data: { type: 'contact', from: from.uid, fromName: from.name, sentAt: String(Date.now()) },
+    data: { type: 'contact', sender: from.uid, fromName: from.name, sentAt: String(Date.now()) },
     android: { priority: 'NORMAL', ttl: '604800s' },
   };
 }
@@ -88,7 +96,7 @@ export function roomPush(token, room, from) {
       roomId: room.roomId,
       kind: room.kind,
       name: room.name || '',
-      from: from.uid,
+      sender: from.uid,
       fromName: from.name,
       sentAt: String(Date.now()),
     },
@@ -124,6 +132,7 @@ function pushMessage(type, call, token, ttl) {
  *   'config'          no usable service account (code 'not_configured')
  *   'other'           anything else (code like 'fcm_503', 'fcm_429', 'fcm_network')
  * With retry, network errors, 5xx and 429 are retried once after ~300 ms.
+ * A refused push only counts as a bad token if FCM also refuses the token on its own.
  */
 export async function sendFcm(env, message, { validateOnly = false, retry = false } = {}) {
   const sa = serviceAccount(env);
@@ -136,6 +145,13 @@ export async function sendFcm(env, message, { validateOnly = false, retry = fals
   if (!result.ok && retry && result.retryable) {
     await sleep(RETRY_DELAY_MS);
     result = await sendOnce(env, sa, url, body);
+  }
+  if (result.code === 'invalid_token' && !validateOnly) {
+    // It could be the push that's wrong, not the token. Forgetting a good token would also
+    // stop calls from ringing, so ask about the token alone first.
+    const alone = JSON.stringify({ validate_only: true, message: validationMessage(message.token) });
+    const check = await sendOnce(env, sa, url, alone);
+    if (check.kind !== 'token') result = { ok: false, kind: 'other', code: 'fcm_400' };
   }
   const { retryable, ...clean } = result;
   return clean;
@@ -183,8 +199,8 @@ export function classifyFcmError(status, error) {
     return { ok: false, kind: 'sender_mismatch', code: 'sender_mismatch' };
   }
   if (codes.includes('INVALID_ARGUMENT') || grpc === 'INVALID_ARGUMENT') {
-    // Our messages are fixed, so a bad argument means a bad token, unless FCM points at
-    // another field of the message.
+    // Most likely a bad token, unless FCM points at another field of the message (sendFcm
+    // double-checks before anyone acts on it).
     const fields = details.flatMap((d) => (Array.isArray(d?.fieldViolations) ? d.fieldViolations : []));
     const otherField = fields.some((v) => typeof v?.field === 'string' && !/token|fid/i.test(v.field));
     if (!otherField) return { ok: false, kind: 'token', code: 'invalid_token' };

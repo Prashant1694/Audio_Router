@@ -55,7 +55,7 @@ That's all for Firebase. Don't set up Firestore or Authentication.
    The first command sends the whole key file without showing it. If it says `Cannot find path`, the path is wrong and the secret was saved empty: fix the path and run it again. Each of the last two then shows `Enter a secret value:`. Paste the value from the Cloudflare dashboard there (the key ID, then the API token) and press Enter. It stays hidden as you paste. If you skipped the TURN key, skip those two commands.
 5. **Health check:** open your URL in a browser, for example `https://audio-router.<your-subdomain>.workers.dev/`. You should see:
    ```
-   {"ok":true,"service":"audio-router","version":3,"push":true,"turn":true}
+   {"ok":true,"service":"audio-router","version":4,"push":true,"turn":true}
    ```
    - `"push":false` means the `FIREBASE_SERVICE_ACCOUNT` secret is missing or isn't the whole key file. Run the `Get-Content` command again.
    - `"turn":false` means the TURN secrets aren't set. Calls still work, with STUN only.
@@ -74,7 +74,7 @@ That's all for Firebase. Don't set up Firestore or Authentication.
 
 ## Updates and troubleshooting
 
-- **Changed the Worker code, or got a new version of the app?** Run `npx wrangler deploy` again in `server\worker`. The secrets and all data stay. The health check then shows `"version":3`; until then the app's People tab says "The server needs updating".
+- **Changed the Worker code, or got a new version of the app?** Run `npx wrangler deploy` again in `server\worker`. The secrets and all data stay. The health check then shows `"version":4`. With version 3, calls ring but messages, new contacts and group invitations only show once the app is opened. With anything older, the app's People tab says "The server needs updating".
 - **Updating from version 1 (everyone listed, calls only):** the deploy adds the message and group objects by itself. Accounts carry over, and on a server with at most 60 people, everyone already signed up becomes contacts with everyone else, so existing groups keep working. New people are added with friend codes.
 - **Typed a wrong secret value?** In `server\worker`, run the same `npx wrangler secret put` command again and paste the right value. It replaces the old one and the Worker uses it right away, so there's nothing to delete or redeploy. `npx wrangler secret list` shows which secrets are set (names only, never values). `npx wrangler secret delete NAME` removes a secret you named wrongly.
 - **Is TURN working?** Run `npx wrangler tail` in `server\worker`, then make a call. A line with `TURN unavailable` means the TURN key ID or API token is wrong: enter it again as above.

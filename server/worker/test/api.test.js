@@ -7,11 +7,11 @@ const { env, upstream } = await world();
 test('GET / reports push and TURN configuration without auth', async () => {
   const res = await call(env, 'GET', '/');
   assert.equal(res.status, 200);
-  assert.deepEqual(res.body, { ok: true, service: 'audio-router', version: 3, push: true, turn: true });
+  assert.deepEqual(res.body, { ok: true, service: 'audio-router', version: 4, push: true, turn: true });
   assert.equal(res.res.headers.get('Content-Type'), 'application/json; charset=utf-8');
 
   const { env: bare } = await world({ withPush: false, withTurn: false });
-  assert.deepEqual((await call(bare, 'GET', '/')).body, { ok: true, service: 'audio-router', version: 3, push: false, turn: false });
+  assert.deepEqual((await call(bare, 'GET', '/')).body, { ok: true, service: 'audio-router', version: 4, push: false, turn: false });
   const broken = { ...bare, FIREBASE_SERVICE_ACCOUNT: '{"not":"a key"}' };
   assert.equal((await call(broken, 'GET', '/')).body.push, false);
   upstream.install();

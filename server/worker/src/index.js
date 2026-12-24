@@ -15,7 +15,7 @@
  *   GET  /v1/ice                 -> {"iceServers":[...],"ttl"}
  *   POST /v1/messages            {"to","id","kind":"msg"|"rcpt","body","blob"?} -> {"seq","ts","pushed"}
  *   GET  /v1/inbox               -> {"messages":[{"seq","id","from","kind","body","blob","ts"}],"more"}
- *   POST /v1/inbox/ack           {"upTo"?,"ids"?:[ids],"blobs"?:[ids]} -> {"ok"}: deletes what the phone has saved
+ *   POST /v1/inbox/ack           {"upTo"?,"ids"?:[ids],"blobs"?:[ids]} -> {"ok","more"}: deletes what the phone has saved
  *   POST /v1/blobs?to=<uid>      raw bytes (at most 1.5 MB, encrypted by the phone) -> {"id"}
  *   GET  /v1/blobs/{id}          -> the bytes; only files sent to you
  *   POST /v1/calls               {"callId","to","offer":{"sdp"}} -> {"callId","ring","reason"?}
@@ -429,8 +429,8 @@ async function inboxAck(request, env) {
   if (!Array.isArray(ids) || ids.length > 100 || ids.some((i) => typeof i !== 'string' || !MSG_ID_RE.test(i))) {
     throw fail(400, 'bad_request');
   }
-  await inboxStub(env, uid).ack(upTo, blobs, ids);
-  return json(200, { ok: true });
+  const { more } = await inboxStub(env, uid).ack(upTo, blobs, ids);
+  return json(200, { ok: true, more });
 }
 
 // ---------------------------------------------------------------------------

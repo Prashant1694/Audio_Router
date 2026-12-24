@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { refusal } from './fcm-rules.js';
 import { PROJECT_ID, Upstream, fcm, makeServiceAccount } from './helpers.js';
 
 const { serviceAccount, sendFcm, classifyFcmError, ringMessage, cancelMessage, validationMessage } = fcm;
+const { MAX_PUSH_BODY, contactPush, messagePush, roomPush } = fcm;
 
 const sa = await makeServiceAccount();
 const upstream = new Upstream(sa.publicKey).install();
@@ -31,6 +33,47 @@ test('ring, cancel and validation messages have the agreed shape', () => {
   assert.deepEqual(cancel.android, { priority: 'HIGH', ttl: '60s' });
   for (const value of Object.values(ring.data)) assert.equal(typeof value, 'string'); // FCM data must be strings
   assert.equal(validationMessage('tok-1').token, 'tok-1');
+});
+
+test('Google accepts every kind of push', () => {
+  const asha = { uid: 'A'.repeat(22), name: '\u{1F600}'.repeat(40) }; // the longest name: 160 bytes
+  const m = { id: 'message-id-012345', seq: 7, ts: 1_700_000_000_000, from: asha.uid, fromName: asha.name, body: 'sealed' };
+  const pushes = [
+    ringMessage(call, 'tok-1'),
+    cancelMessage(call, 'tok-1'),
+    validationMessage('tok-1'),
+    messagePush('tok-1', { ...m, kind: 'msg' }),
+    messagePush('tok-1', { ...m, kind: 'msg', blob: 'B'.repeat(22), body: 'x'.repeat(MAX_PUSH_BODY) }),
+    messagePush('tok-1', { ...m, kind: 'msg', blob: 'B'.repeat(22), body: 'x'.repeat(5000) }),
+    messagePush('tok-1', { ...m, kind: 'rcpt' }),
+    contactPush('tok-1', asha),
+    roomPush('tok-1', { roomId: 'R'.repeat(24), kind: 'ride', name: 'Sunday ride' }, asha),
+  ];
+  for (const push of pushes) assert.equal(refusal(push), undefined, `${push.data.type} push`);
+
+  // (The check itself notices what Google refuses.)
+  const ok = messagePush('tok-1', { ...m, kind: 'msg' });
+  for (const [bad, why] of [
+    [{ data: { ...ok.data, from: asha.uid } }, /"from"/],
+    [{ data: { ...ok.data, 'google.x': '1' } }, /"google.x"/],
+    [{ data: { ...ok.data, seq: 7 } }, /"seq"/],
+    [{ data: { ...ok.data, body: 'x'.repeat(4000) } }, /too much/],
+    [{ data: ok.data, android: { ttl: '2419201s' } }, /kept/],
+  ]) {
+    assert.match(refusal(bad), why);
+  }
+});
+
+test('a push refused for its contents is not blamed on the phone', async () => {
+  const bad = { token: 'tok-ok', data: { type: 'msg', from: 'A'.repeat(22) }, android: { priority: 'HIGH' } };
+  const before = upstream.fcm.length;
+  assert.deepEqual(await sendFcm(env, bad), { ok: false, kind: 'other', code: 'fcm_400' });
+  // It asked FCM about the token alone before deciding.
+  assert.equal(upstream.fcm.length - before, 2);
+  assert.equal(upstream.fcm.at(-1).body.validate_only, true);
+  assert.equal(upstream.fcm.at(-1).body.message.token, 'tok-ok');
+  // A token that really is no good still counts as that.
+  assert.deepEqual(await sendFcm(env, { ...bad, token: 'tok-invalid' }), { ok: false, kind: 'token', code: 'invalid_token' });
 });
 
 test('sendFcm signs in with the service account and sends to the project', async () => {

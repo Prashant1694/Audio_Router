@@ -84,6 +84,7 @@ export class Inbox extends DurableObject {
   // The phone saved everything up to seq upTo, the messages with the given ids, and the given
   // files: delete them. (Pushes can arrive out of order, so a phone acknowledging what came by
   // push names the ids; upTo is for what it fetched with list(), which is always contiguous.)
+  // more: other messages are still waiting here, e.g. because their push got lost.
   ack(upTo, blobs, ids) {
     let messages = 0;
     if (Number.isSafeInteger(upTo) && upTo > 0) {
@@ -101,7 +102,8 @@ export class Inbox extends DurableObject {
       files += this.sql.exec('SELECT COUNT(*) AS n FROM blobs WHERE id = ?', id).one().n;
       this.sql.exec('DELETE FROM blobs WHERE id = ?', id);
     }
-    return { ok: true, deleted: messages, deletedFiles: files };
+    const more = this.sql.exec('SELECT id FROM messages LIMIT 1').toArray().length > 0;
+    return { ok: true, deleted: messages, deletedFiles: files, more };
   }
 
   // Stores an encrypted file for this inbox's owner. Answers { ok: true } or { error }.

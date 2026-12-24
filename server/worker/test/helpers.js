@@ -3,6 +3,7 @@
 
 import './setup.js';
 import { namespace } from './fakes.js';
+import { refusal } from './fcm-rules.js';
 
 // Loaded after setup.js so "cloudflare:workers" resolves to the stub.
 export const worker = await import('../src/index.js');
@@ -61,7 +62,8 @@ function fcmError(status, grpc, errorCode, extraDetails = []) {
  *   tok-mismatch     -> 403 SENDER_ID_MISMATCH tok-503      -> 503 every time
  *   tok-flaky        -> 503 once, then 200      tok-down     -> network error
  *   anything else    -> 200
- * Tokens listed in `dead` answer 404 UNREGISTERED.
+ * Tokens listed in `dead` answer 404 UNREGISTERED. A push with something in it that Google
+ * doesn't accept is refused without saying what is wrong: the hardest answer for the server to read.
  */
 export class Upstream {
   constructor(publicKey) {
@@ -132,6 +134,10 @@ export class Upstream {
         },
       ]);
     }
+    if (refusal(body.message)) {
+      entry.refused = true;
+      return fcmError(400, 'INVALID_ARGUMENT', 'INVALID_ARGUMENT');
+    }
     if (token === 'tok-mismatch') return fcmError(403, 'PERMISSION_DENIED', 'SENDER_ID_MISMATCH');
     if (token === 'tok-503') return fcmError(503, 'UNAVAILABLE', 'UNAVAILABLE');
     if (token === 'tok-flaky') {
@@ -166,10 +172,10 @@ export class Upstream {
     );
   }
 
-  // FCM messages actually sent (not validate_only), optionally of one data.type.
+  // FCM messages sent (not validate_only, not refused for their data), optionally of one data.type.
   pushes(type) {
     return this.fcm
-      .filter((e) => !e.body.validate_only)
+      .filter((e) => !e.body.validate_only && !e.refused)
       .map((e) => e.body.message)
       .filter((m) => type === undefined || m.data?.type === type);
   }

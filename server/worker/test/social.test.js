@@ -75,7 +75,7 @@ test('contacts: adding by code works both ways and tells the other phone', async
   const contactPushes = upstream.pushes('contact');
   assert.equal(contactPushes.length, pushesBefore + 1);
   assert.equal(contactPushes.at(-1).token, 'tok-ben');
-  assert.deepEqual([contactPushes.at(-1).data.from, contactPushes.at(-1).data.fromName], [asha.uid, 'Asha']);
+  assert.deepEqual([contactPushes.at(-1).data.sender, contactPushes.at(-1).data.fromName], [asha.uid, 'Asha']);
   assert.equal(contactPushes.at(-1).android.priority, 'NORMAL');
 
   assert.deepEqual((await call(env, 'GET', '/v1/people', { auth: asha })).body.people.map((p) => p.name), ['Ben']);
@@ -191,10 +191,10 @@ test('messages: stored for the recipient, pushed with the body, fetched, acknowl
   assert.equal(res.body.seq, 1);
   const pushed = upstream.pushes('msg').at(-1);
   assert.equal(pushed.token, 'tok-kim');
-  assert.equal(pushed.android.priority, 'HIGH');
+  assert.deepEqual(pushed.android, { priority: 'HIGH', ttl: '2419200s' }, 'Google keeps it for a phone that is off for weeks');
   assert.deepEqual(
     { ...pushed.data, ts: undefined },
-    { type: 'msg', id, seq: '1', from: jo.uid, fromName: 'Jo', ts: undefined, body: 'sealed-1' },
+    { type: 'msg', id, seq: '1', sender: jo.uid, fromName: 'Jo', ts: undefined, body: 'sealed-1' },
   );
 
   // A retry with the same id keeps one copy (and pushes again, in case the first push was lost).
@@ -224,10 +224,11 @@ test('messages: stored for the recipient, pushed with the body, fetched, acknowl
 
   // By id (out-of-order pushes) and by upTo (a fetched list).
   const second = inbox.body.messages[1].id;
-  assert.deepEqual((await call(env, 'POST', '/v1/inbox/ack', { auth: kim, body: { ids: [second] } })).body, { ok: true });
+  // The answer says whether something else is still waiting (whose push may have got lost).
+  assert.deepEqual((await call(env, 'POST', '/v1/inbox/ack', { auth: kim, body: { ids: [second] } })).body, { ok: true, more: true });
   assert.deepEqual((await call(env, 'GET', '/v1/inbox', { auth: kim })).body.messages.map((m) => m.seq), [1]);
   assert.equal((await call(env, 'POST', '/v1/inbox/ack', { auth: kim, body: { ids: ['bad id!'] } })).status, 400);
-  await call(env, 'POST', '/v1/inbox/ack', { auth: kim, body: { upTo: 1 } });
+  assert.deepEqual((await call(env, 'POST', '/v1/inbox/ack', { auth: kim, body: { upTo: 1 } })).body, { ok: true, more: false });
   assert.deepEqual((await call(env, 'GET', '/v1/inbox', { auth: kim })).body.messages, []);
 });
 

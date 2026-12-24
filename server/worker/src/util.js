@@ -2,9 +2,9 @@
 
 export const ENC = new TextEncoder();
 
-// 3: contacts, messages, files, rooms and status. The app reads it from GET / and asks for a
-// redeploy when the server is older than it needs.
-export const SERVER_VERSION = 3;
+// 3: contacts, messages, files, rooms and status. 4: pushes for them that Google accepts.
+// The app reads it from GET / and asks for a redeploy when the server is older than it needs.
+export const SERVER_VERSION = 4;
 
 export const UID_RE = /^[A-Za-z0-9_-]{22}$/; // base64url of 16 random bytes
 export const SECRET_RE = /^[A-Za-z0-9_-]{43}$/; // base64url of 32 random bytes

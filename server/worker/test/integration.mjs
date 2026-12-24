@@ -14,6 +14,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { refusal } from './fcm-rules.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT_ID = 'audio-router-it';
@@ -84,6 +85,7 @@ function startUpstream(publicKey) {
       state.fcm.push({ authorization: req.headers.authorization, body });
       const token = body.message?.token;
       if (token === 'tok-invalid') return fcmError(400, 'INVALID_ARGUMENT', 'INVALID_ARGUMENT');
+      if (refusal(body.message)) return fcmError(400, 'INVALID_ARGUMENT', 'INVALID_ARGUMENT');
       if (token === 'tok-mismatch') return fcmError(403, 'PERMISSION_DENIED', 'SENDER_ID_MISMATCH');
       if (token === 'tok-503') return fcmError(503, 'UNAVAILABLE', 'UNAVAILABLE');
       if (state.dead.has(token)) return fcmError(404, 'NOT_FOUND', 'UNREGISTERED');
@@ -230,7 +232,7 @@ const view = (user, callId) => api('GET', `/v1/calls/${callId}`, { user });
 
 async function scenarios(upstream, upstreamUrl) {
   const health = await api('GET', '/');
-  check('health', () => assert.deepEqual(health.body, { ok: true, service: 'audio-router', version: 3, push: true, turn: true }));
+  check('health', () => assert.deepEqual(health.body, { ok: true, service: 'audio-router', version: 4, push: true, turn: true }));
 
   // Sign-up
   const badName = await api('POST', '/v1/register', { body: { name: ' ' } });
