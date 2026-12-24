@@ -31,6 +31,9 @@ object Locator {
         val ageMs: Long,
         /** SystemClock.elapsedRealtime() of the fix (for how old it is now). */
         val elapsedAtMs: Long,
+        /** Metres, when known. Above sea level if [seaLevel]; else above the GPS's idea of the earth (up to 100 m off). */
+        val altM: Float? = null,
+        val seaLevel: Boolean = false,
     ) {
         /** How old the fix is now, in ms. */
         val ageNowMs: Long get() = (SystemClock.elapsedRealtime() - elapsedAtMs).coerceAtLeast(0)
@@ -113,6 +116,7 @@ object Locator {
 
     fun toFix(location: Location): Fix {
         val ageMs = (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000
+        val seaLevel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && location.hasMslAltitude()
         return Fix(
             lat = location.latitude,
             lng = location.longitude,
@@ -122,6 +126,8 @@ object Locator {
             atMs = location.time,
             ageMs = ageMs.coerceAtLeast(0),
             elapsedAtMs = location.elapsedRealtimeNanos / 1_000_000,
+            altM = if (seaLevel) location.mslAltitudeMeters.toFloat() else if (location.hasAltitude()) location.altitude.toFloat() else null,
+            seaLevel = seaLevel,
         )
     }
 

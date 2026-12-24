@@ -45,11 +45,22 @@ fun ColorScheme.heroBrush(): Brush = Brush.linearGradient(heroColors())
 
 fun ColorScheme.heroColors(): List<Color> =
     if (isLight) {
-        listOf(primary, lerp(primary, tertiary, 0.55f))
+        listOf(primary.underWhite(), lerp(primary, tertiary, 0.55f).underWhite())
     } else {
         // The dark scheme's primary is a pastel: use the deeper container tones under white text.
-        listOf(lerp(primaryContainer, primary, 0.25f), lerp(primaryContainer, tertiaryContainer, 0.7f))
+        listOf(lerp(primaryContainer, primary, 0.25f).underWhite(), lerp(primaryContainer, tertiaryContainer, 0.7f).underWhite())
     }
+
+/** This colour, darkened if need be until white text reads on it. Some wallpapers give bright containers. */
+internal fun Color.underWhite(): Color {
+    var dark = 0f
+    var c = this
+    while (1.05f / (c.luminance() + 0.05f) < 3.8f && dark < 0.7f) {
+        dark += 0.04f
+        c = lerp(this, Color.Black, dark)
+    }
+    return c
+}
 
 /** Glass cards and grouped rows: frosted white on light, smoked glass on dark. */
 val ColorScheme.card: Color
@@ -74,6 +85,18 @@ private fun avatarIndex(name: String) = Math.floorMod(name.trim().lowercase().ha
 
 /** A colour per name that stays the same, so each person keeps theirs. White text reads on all of them. */
 fun avatarColor(name: String): Color = AvatarGradients[avatarIndex(name)].let { (a, b) -> lerp(a, b, 0.5f) }
+
+/** A colour for each of [names] on the same picture: their own, unless someone before them has it already. */
+fun avatarColors(names: List<String>): List<Color> {
+    val taken = HashSet<Int>()
+    return names.map { name ->
+        var i = avatarIndex(name)
+        // (Neighbours in the list look alike.)
+        if (taken.size < AvatarGradients.size) while (i in taken) i = (i + 3) % AvatarGradients.size
+        taken += i
+        AvatarGradients[i].let { (a, b) -> lerp(a, b, 0.5f) }
+    }
+}
 
 /** The same person's colour as a soft two-tone gradient (avatars, their chat, their call). */
 fun avatarBrush(name: String): Brush = AvatarGradients[avatarIndex(name)].let { (a, b) -> Brush.linearGradient(listOf(a, b)) }

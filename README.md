@@ -1,8 +1,10 @@
-# Audio Router
+# <img src="docs/icon.svg" width="48" alt=""> Taillight
 
-A free Android app for calls, messages and rides, built for one job most phones can't do: **use one device as the microphone and another as the speaker**, for example a Bluetooth helmet's mic with wired or USB-C earphones.
+A free Android app for riders and their people: calls, messages, and rides that friends can follow live on a 3D map. It also does a job most phones can't do: **use one device as the microphone and another as the speaker**, for example a Bluetooth helmet's mic with wired or USB-C earphones.
 
-Android's own call routing always pairs the mic with the output device, and a third-party app can't re-route other apps' calls (SIM, WhatsApp). So Audio Router carries its own calls and messages, between phones that have it, and routes its own audio streams.
+Android's own call routing always pairs the mic with the output device, and a third-party app can't re-route other apps' calls (SIM, WhatsApp). So Taillight carries its own calls and messages, between phones that have it, and routes its own audio streams.
+
+Up to version 0.6 the app was called **Audio Router**. The code, the package name (`com.audiorouter.com`) and the server's address still are, so updates install over the old app and everything keeps working.
 
 Everything is free: the app, and the small server it needs (Cloudflare and Firebase free plans, no payment card).
 
@@ -11,9 +13,12 @@ Everything is free: the app, and the small server it needs (Cloudflare and Fireb
 | | |
 |---|---|
 | **Calls** | Split routing (helmet mic + earphones), full-band HQ voice, sound controls, recording with the other person's OK, a voice message when they don't answer, a data saver |
-| **Messages** | Text, voice notes, photos, videos and your location, encrypted end to end; they wait on the server until the other phone is online |
+| **Messages** | Text, voice notes, photos, videos, stickers and your location, encrypted end to end; they wait on the server until the other phone is online |
 | **Ride mode** | Says who's calling, answers favourites by itself, reads messages aloud, voice replies, the helmet's button, crash detection with a help alert, "reached home safely" |
-| **Group rides and calls** | Up to 6 people talking at once, like an intercom; on rides, a radar shows where everyone is |
+| **Live rides** | The people you choose follow your ride on a 3D map: your bike moving with you, your speed, exactly where you are, and the way since the start |
+| **Ride reports** | When you end a ride: the way on the map with a replay, distance, times, speeds, climbs and stops, and a picture to share |
+| **Stickers** | A pack of its own, your WhatsApp stickers, sticker files, and the ones from your keyboard |
+| **Group rides and calls** | Up to 6 people talking at once, like an intercom; on rides, a radar and the 3D map show where everyone is |
 | **People** | Only your contacts can reach you: add them with your friend code, a QR code or a link |
 
 ## Set up (once, free)
@@ -37,7 +42,7 @@ The app needs a small free backend:
 
 Without step 1 the app still opens, with the Routing Lab and sound settings.
 
-**Updating from an older version?** Run `npx wrangler deploy` again in `server\worker` (see the server README), then open the Worker's address in a browser: this version of the app goes with `"version":4`. With version 3, messages and invitations only arrive once the app is opened; with anything older, the People tab says "The server needs updating". Calls keep working either way.
+**Updating from an older version?** Run `npx wrangler deploy` again in `server\worker` (see the server README), then open the Worker's address in a browser: this version of the app goes with `"version":5`. With version 4, everything works except live rides (the app says that the server needs updating for them). With version 3, messages and invitations only arrive once the app is opened; with anything older, the People tab says "The server needs updating". Calls keep working either way.
 
 ## People
 
@@ -70,8 +75,19 @@ You can only call, message and ride with your contacts, and only they see when y
 - **Videos** are made smaller on your phone before they're sent: about 15 MB a minute, and hardly ever more than 20 MB in all. The place where they were filmed is left out, and HDR videos are turned into normal colours, so they look right on every phone. You can leave the app meanwhile: sending goes on by itself, and picks up where it stopped after a lost connection or a restart. With **Use less data** on, videos are smaller still, and those sent to you wait for Wi-Fi or a tap.
 - **Encrypted end to end:** the server only passes them on and can't read them. Each phone makes its own key when it signs up.
 - **Offline is fine:** messages and files wait on the server until the other phone is online, for up to 30 days, and are deleted from the server once delivered. What you send without a connection goes out when you're back online.
+- **Stickers:** the sticker button in the message box opens them in place of the keyboard. Tap one to send it; hold it to see it big or to make it a favourite. See [Stickers](#stickers).
 - Ticks show sent (✓) and delivered (✓✓); they turn blue once read. A clock means it's still waiting to go out.
 - Reply straight from the notification. Message notifications show as conversations on Android 11 and newer.
+
+## Stickers
+
+The app comes with a pack of its own, **On the road**. More come in under **Get more stickers** (the **+** in the sticker panel):
+
+- **Your WhatsApp stickers:** tap **Open WhatsApp's folder**. Android opens the folder where WhatsApp keeps the stickers you sent and got; tap **Use this folder**, then **Allow**. The app sorts them into their packs, and you choose which to take. Later, **Look for new ones** finds what has come in since. The app sees only the folder you opened, and changes nothing in it.
+- **From files:** sticker packs (`.wastickers` or `.zip`), GIFs, or photos to make stickers of.
+- **From the keyboard:** stickers and GIFs you pick in Gboard and other keyboards are sent as stickers.
+
+Moving stickers move. Friends with an older version of the app see the sticker's emoji and a note to update; the sticker itself shows up once they do. A friend's sticker can be kept: tap it, then **Add to favourites**.
 
 ## Ride mode
 
@@ -96,12 +112,38 @@ The **Ride** tab. Tap **Start**, or let it start when the helmet connects (**Whe
 
 Crash detection is a safety net, not a guarantee. It needs location access to tell riding from walking, and it can miss a crash or, rarely, raise a false alarm (that's what the countdown is for).
 
+## Live rides
+
+While you ride, the people you choose can follow you on a 3D map: your bike with you on it, moving as you do, your speed, the road and place you're at, and a line from where you started.
+
+- **Share a ride:** while riding, tap **3D map** on the Ride tab, then **Share live**, and pick the people. Or switch on **Share every ride live** on the Ride tab: each ride is then shared from its start with the people you picked once.
+- **They get** a message with a card, a notification, and a banner in the app; **Follow** opens the map. In your earphones you hear who has begun to follow.
+- **Three views:** behind the bike, the map from above, and the whole way. Drag, pinch, twist and tilt with your fingers; the arrow button goes back to the rider. The day's light is the real one: morning, noon, dusk, or night with street lights.
+- **Exact position:** pull the panel at the bottom up for coordinates (with how exact the GPS is), distance, times, top speed, height and the phone's battery, or to open the place in a map app.
+- **Stop at any time:** tap **Shared with …** to add or remove people or to stop sharing. When the ride ends, nobody can follow it any more; the chat keeps a card with the distance and time.
+- They see the whole way since **Start ride**, so also where you set off.
+- Without a signal your phone goes on recording, and sends the missing part when it's back. Followers see when they last heard from you.
+
+The map's roads, waters, buildings and names are real (from OpenStreetMap). Trees, street lamps, how the houses look and the bike are decoration. It shows where you are; it doesn't give directions.
+
+## Ride reports
+
+Every ride of 150 metres or more gets a report, which opens when you end the ride and stays under **Your rides**:
+
+- the way on the 3D map, coloured by speed, and a **replay** that you can speed up;
+- distance, time on the way and moving, average and top speed, metres climbed;
+- charts of speed and height along the way, kilometre by kilometre, and how long you rode at which speed;
+- the ride step by step: start, breaks, fastest moment, calls and messages, who followed, arrival;
+- hard braking, quick starts and how far you leaned (estimates from one GPS position a second).
+
+Share it as a picture, send it to a contact, or save the way as a GPX file for other ride apps. Reports are only on your phone: they don't move to a new one, and signing out deletes them. Switch recording off under **Record my rides**.
+
 ## Group rides and group calls
 
 - **Start:** Ride tab → **Start a group ride**, or People tab → **Group call** at the end of the list. Pick the people (a name for the ride is optional).
 - **Invitations:** a group call rings their phones for a minute. A group ride invitation waits for 30 minutes, so people can join on the way. Join from the notification or from the banner in the app. While someone rides, the app tells them in their earphones.
 - **Up to 6 people at once**, with up to 10 invited. Anyone in it can invite more.
-- **The group screen** shows who's in, who's talking, and on rides a **radar**: where everyone is, how far and which way ("1.2 km ahead"), with their speed. It turns with you while you ride.
+- **The group screen** shows who's in, who's talking, and on rides a **radar**: where everyone is, how far and which way ("1.2 km ahead"), with their speed. It turns with you while you ride. **See everyone on the 3D map** shows the whole group with their bikes.
 - **Where you are** goes only to the people in the ride, while you're in it. Switch it off on the group screen, or for all rides on the Ride tab.
 - Mute and Leave are on the group screen and in the notification. A group call ends when everyone has left; a group ride waits up to 30 minutes for the others if you're alone in it.
 - While you're in a group, other calls get "busy" and ride mode doesn't read messages over the voices.
@@ -155,6 +197,8 @@ Everything stays inside free tiers.
   - A call takes roughly 10–30 requests to set up; a message takes a few. That's thousands of calls and messages a day.
   - Once connected, the audio doesn't pass through the Worker, so call length doesn't matter. Group rides keep a connection to the server, but its keep-alive pings are free.
   - Messages and files waiting for delivery are stored in the Durable Objects (5 GB free).
+  - Live rides: an hour with someone following uses about 200 requests. Nobody following: fewer still.
+- **The 3D map** comes from [OpenFreeMap](https://openfreemap.org), a free public map service without accounts or limits. The first time in an area it loads about 10 MB for 50 km of riding; your phone keeps up to 60 MB of map for the next time.
 - **TURN relay:** 1,000 GB a month free.
   - A relayed call uses roughly 90–175 MB an hour, which works out to about 5,700–11,000 relayed hours a month.
   - Many calls connect directly and don't use the relay at all.
@@ -162,10 +206,13 @@ Everything stays inside free tiers.
 
 ## Privacy
 
-- Messages, voice notes, photos and videos are encrypted end to end. The server keeps them only until they're delivered (at most 30 days).
+- Messages, voice notes, photos, videos and stickers are encrypted end to end. The server keeps them only until they're delivered (at most 30 days).
+- **Live rides** are encrypted on your phone with a key made for that ride, which only the people you chose get, inside an end-to-end encrypted message. The server passes on what it can't read, keeps it for people who start following later, and deletes it when the ride ends (or when your phone has been silent for 3 hours).
+- **Ride reports and stickers** are only on your phone. From WhatsApp, the app reads only the folder you opened for it.
+- **The map:** to draw the 3D map, a phone asks OpenFreeMap for the pieces of the map it shows, and for the names of places in a report. So that service can see which areas are looked at from your internet address, like any online map. It gets no name, no account and nothing about your ride.
 - Call audio goes directly between phones, or through the relay, encrypted (WebRTC's SRTP).
 - Call recordings stay on the phone that recorded them.
-- Your location goes only to the people in a group ride while you're in it, and to your help contacts in a crash or SOS alert. Arrival alerts send the place's name, not where it is.
+- Your location goes only to the people you share a live ride with, to the people in a group ride while you're in it, and to your help contacts in a crash or SOS alert. Arrival alerts send the place's name, not where it is.
 
 ## If something goes wrong
 
@@ -173,12 +220,15 @@ Everything stays inside free tiers.
   - "Couldn't reach the server": check the internet and the address in `gradle.properties`, then rebuild.
   - "isn't fully set up" or "different Firebase project": see the server README's checks.
 - **The other phone doesn't ring, or messages only arrive when the app is opened:**
-  - Open your Worker's address in a browser. If it doesn't say `"version":4`, run `npx wrangler deploy` in `server\worker`.
+  - Open your Worker's address in a browser. If it doesn't say `"version":5`, run `npx wrangler deploy` in `server\worker`.
   - Check that it allowed notifications.
   - Check that the person has opened the app once since installing.
   - If their People tab says "This phone can't be called yet", Google Play services on that phone needs updating.
   - Some phones stop background apps aggressively. Set the app's battery usage to **Unrestricted** in Android's app settings.
 - **"The server needs updating":** run `npx wrangler deploy` in `server\worker`.
+- **The 3D map stays empty or grey:** it needs internet the first time in an area. Phones without OpenGL ES 3 (very old ones) show a simple drawing of the way instead.
+- **The bike stands still or lags on the map:** the rider's phone needs GPS and a signal; the top of the map says when it was last heard from. Set the app's battery usage to **Unrestricted** on the rider's phone.
+- **A friend can't see a sticker:** they need the new version of the app.
 - **Calls stay on "Connecting…" and then fail:** one of the networks blocks direct connections. Set up the TURN key (server README).
 - **Wrong mic or output:** on the call screen, tap **Mic** or **Sound** and pick the device. Check that **In use** is on the device you chose. The **Routing Lab** (Settings → Tools) tests a mic and output pair without a call.
 - **Anything else:** Settings → Tools → **Copy call log** (it includes group calls and rides), or the Ride tab's **Ride log** → **Copy**, and share it.
@@ -193,7 +243,9 @@ Each step needs both phones on the new version, and the server redeployed.
 4. **Voice message:** call B and let B decline. On A, tap **Leave a voice message**.
 5. **Ride mode:** start it on A with the helmet on. Send a message from B: A hears it. Ride tab → **Test the helmet's button**, and press it.
 6. **Group ride:** on A, Ride tab → **Start a group ride**, pick B. B joins from the notification. Both hear each other; with location on, each shows on the other's radar.
-7. **Shortcuts:** long-press the app's icon.
+7. **Live ride:** on A, start ride mode and share the ride with B. B taps **Follow**. Walk or ride a few hundred metres: the bike moves on B's map. End the ride on A: the report opens, and B's map says that the ride is over.
+8. **Stickers:** in a chat, tap the sticker button and send one. Then **+** → **Open WhatsApp's folder**, choose a pack, and send one of those.
+9. **Shortcuts:** long-press the app's icon.
 
 If something doesn't behave, copy the call log or the ride log and share it.
 
@@ -222,6 +274,8 @@ The split only has to work on the phone the helmet is paired with. The people at
 - Help-alert text messages (SMS) don't go out by themselves: the alert opens your messaging app with the text written and you tap **Send** (unlocking the phone first). The app doesn't ask for permission to send texts itself, because Play Protect refused to install a version that did. Contacts who have the app are alerted automatically, but that needs an internet connection: without one, the alert waits until the phone is back online.
 - The helmet's button can answer and decline calls in ride mode, but it can't hang up: during a call Android sends the button to the phone's own calling system, which this app deliberately doesn't use, because it would take over the audio routing. Hang up on the phone or the notification.
 - Group calls and rides: up to 6 people at once. Every phone sends its voice to every other one, which uses more data and battery than a call.
+- Live rides: up to 20 people can follow one. The position is as good as the phone's GPS: usually a few metres, less between tall buildings, none in tunnels.
+- Stickers: WhatsApp's newest kind of moving sticker (Lottie, `.was` files) can't be shown and is left out. A sticker can have up to 1.4 MB.
 - Videos: up to 3 minutes each. At most 64 MB of photos, voice notes and videos can wait on the server for one person. If their phone has been offline that long, sending more says so, and works again once they've opened the app.
 - One server holds up to 500 people.
 - Anyone who has your build of the app can sign up, because the server's address is inside the app. They can only reach people who added them with a friend code, but share the APK only with people you know.
@@ -229,9 +283,12 @@ The split only has to work on the phone the helmet is paired with. The people at
 ## Build details
 
 - Android 8.0+ (API 26). Android 12+ uses the modern call-routing API (`setCommunicationDevice`); Android 8–11 uses the legacy Bluetooth SCO API.
-- Unit tests: `.\gradlew.bat testDebugUnitTest` (sound filters, noise reduction, limiter, leveler, Opus and data-saver settings, encryption, friend codes, QR codes, crash detection, map distances, server messages, photo and video sizes, the chat's database, incoming pushes).
-- Design screenshots: `.\gradlew.bat testDebugUnitTest -Pscreenshots=true --tests "*DesignGalleryTest*"` renders the main screens in several palettes, light and dark, to `app\build\outputs\roborazzi\` (Robolectric, no phone needed).
-- Font: Plus Jakarta Sans, under the SIL Open Font License 1.1 (free to bundle). The licence ships in the app at `assets/licenses/PlusJakartaSans-OFL.txt`.
+- Unit tests: `.\gradlew.bat testDebugUnitTest` (sound filters, noise reduction, limiter, leveler, Opus and data-saver settings, encryption, friend codes, QR codes, crash detection, map distances, server messages, photo and video sizes, the chat's database, incoming pushes, ride recording and statistics, live-ride encryption, the 3D map's geometry, stickers and their import).
+- Design screenshots: `.\gradlew.bat testDebugUnitTest -Pscreenshots=true --tests "*GalleryTest*"` renders the main screens in several palettes, light and dark, to `app\build\outputs\roborazzi\` (Robolectric, no phone needed).
+- **The app's name** is set in one place, `appName` in `app\build.gradle.kts` (and `APP_NAME` in `server\worker\src\index.js` for the page behind invitation links). The icon is `res\drawable\ic_launcher_*.xml`.
+- **The app's own stickers** are drawn by code, `app\src\test\…\stickers\OwnStickerArt.kt`, which writes them to `app\build\outputs\stickers\`.
+- The 3D map is the app's own (OpenGL ES 3), drawn from OpenFreeMap's vector tiles. Map data © OpenStreetMap contributors, tiles in the OpenMapTiles schema; the credit on the map has to stay.
+- Font: Plus Jakarta Sans, under the SIL Open Font License 1.1 (free to bundle). The licence ships in the app at `assets/licenses/PlusJakartaSans-OFL.txt`. The map uses earcut4j (ISC licence, `assets/licenses/earcut4j-ISC.txt`).
 - Server tests: `npm test` and `npm run test:integration` in `server\worker`.
 - Android Studio: File → Open → this folder.
 
@@ -263,11 +320,15 @@ app/src/main/java/com/audiorouter/
   push/PushService.kt        wakes up for calls, messages, invitations
   qr/                        QR codes (make and read)
   ride/                      ride mode: start/stop, crash detection, help alerts, arrival alerts, voice replies
+    track/                   recording a ride, its statistics, the list of rides, GPX
+  live/                      live rides: sharing yours, following a friend's, their encryption
+  world/                     the 3D map: tiles, roads, buildings, trees, light, the bike, the camera
+  stickers/                  sticker packs, reading WebP and pack files, bringing them in from WhatsApp
   rooms/                     group calls and rides: mesh of WebRTC connections, radar maths
   lab/                       Routing Lab
   ui/                        Compose screens, shortcuts
     design/                  glass, the moving background, motion (springs, entrances) and shared components
     theme/                   palettes, light/dark, Appearance settings, type
 server/
-  worker/                    Cloudflare Worker: sign-up, contacts, messages, calls, group rooms, pushes, relay
+  worker/                    Cloudflare Worker: sign-up, contacts, messages, calls, group rooms, live rides, pushes, relay
 ```

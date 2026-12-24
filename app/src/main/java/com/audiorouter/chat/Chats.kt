@@ -12,7 +12,11 @@ import com.audiorouter.data.FriendCode
 import com.audiorouter.data.Person
 import com.audiorouter.data.ServerApi
 import com.audiorouter.data.ServerError
+import com.audiorouter.live.LiveNotifications
 import com.audiorouter.media.Photos
+import com.audiorouter.stickers.Sticker
+import com.audiorouter.stickers.StickerFile
+import com.audiorouter.stickers.Stickers
 import java.io.File
 import java.io.IOException
 import java.security.SecureRandom
@@ -60,10 +64,13 @@ data class ChatSummary(val contact: Contact, val last: ChatMessage?) {
  *
  * Wire format of a sealed message (JSON, then sealed): {"t": type, "at": sent at, "text"?, ...}
  * with type text, voice (dur, blob, fk, size), photo (w, h, blob, fk, size), video (see
- * [VideoLanes]), auto, sos (lat, lng, acc, reason), arrived (place, lat, lng) or loc (lat, lng,
- * acc). [fk] is the file's own key.
+ * [VideoLanes]), sticker (w, h, loop, emoji, hash, gif, and blob, fk, size or own: one of the app's
+ * own stickers by name), auto, sos (lat, lng, acc, reason), arrived (place, lat, lng), loc (lat, lng,
+ * acc) or live (live: a ride's id, lk: its key, since). [fk] is the file's own key. Kinds that
+ * older versions don't know carry a "text" for them to show.
  * A receipt: {"t": "rcpt", "d": [ids delivered], "r": [read], "p": [voice notes played],
- * "x": [couldn't open: please send again], "drop": [files uploaded for you that you won't need]}.
+ * "x": [couldn't open: please send again], "drop": [files uploaded for you that you won't need],
+ * "le": [live rides that are over: "id|metres|milliseconds"]}.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Chats(private val app: Application) {
@@ -196,6 +203,7 @@ class Chats(private val app: Application) {
             false
         }
         val sent = sendAll()
+        adoptOlder()
         val downloaded = downloadPending()
         startVideos()
         return fetched && sent && downloaded
@@ -203,11 +211,34 @@ class Chats(private val app: Application) {
 
     /** Lets the videos go on by themselves; nothing waits for them here. */
     private suspend fun startVideos() = withContext(io) {
-        if (!adopted) {
-            adopted = true
-            if (db.adoptVideos()) changed(ALL)
-        }
+        adoptOlder()
         videos.work()
+    }
+
+    /** Once after a start: messages that came while this phone's version couldn't show them. */
+    private suspend fun adoptOlder() = withContext(io) {
+        if (adopted) return@withContext
+        adopted = true
+        val videosToo = db.adoptVideos()
+        if (adoptStickers() || videosToo) changed(ALL)
+    }
+
+    /** Stickers that came while this phone's version didn't know them (or not these). */
+    private fun adoptStickers(): Boolean {
+        var any = false
+        for (m in db.keptAsText(MsgType.STICKER)) {
+            val name = m.data.optString("own")
+            val file = when {
+                name.isNotEmpty() -> Graph.stickers.own(name)?.path ?: continue
+                m.media != null -> runCatching { Graph.stickers.keep(File(m.media).readBytes()) }.getOrNull()?.path ?: continue
+                m.data.has("blob") -> null // (downloads next)
+                else -> continue
+            }
+            db.adopt(m.id, MsgType.STICKER, m.data.apply { remove("t") }, file)
+            m.media?.let(::deleteMedia)
+            any = true
+        }
+        return any
     }
 
     // ---------------------------------------------------------------- contacts
@@ -454,6 +485,75 @@ class Chats(private val app: Application) {
         }
     }
 
+    /** Sends [sticker]. The app's own ones go by their name: every phone with the app has them. */
+    fun sendSticker(peer: String, sticker: Sticker): String {
+        val data = JSONObject().put("w", sticker.width).put("h", sticker.height).put("hash", sticker.hash)
+        if (sticker.moving) data.put("loop", sticker.loopMs)
+        sticker.emoji?.let { data.put("emoji", it) }
+        sticker.own?.let { data.put("own", it) }
+        if (sticker.gif) data.put("gif", true)
+        data.put("text", ChatText.stickerForOldVersions(sticker))
+        return enqueue(peer, MsgType.STICKER, null, data, File(sticker.path), upload = sticker.own == null)
+    }
+
+    /**
+     * Sends a sticker or GIF chosen on the keyboard. A whole picture (a screenshot, say) doesn't go
+     * out by one tap there: [onPicture] gets a copy, to ask first and then [sendPicked]. [onProblem]
+     * says why something can't be sent. (Both on the main thread.)
+     */
+    fun sendFromKeyboard(peer: String, uri: Uri, onPicture: (Uri) -> Unit, onProblem: (String) -> Unit) {
+        scope.launch {
+            val chosen = try {
+                withContext(Dispatchers.IO) { fromKeyboard(uri) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't read what the keyboard gave", e)
+                Chosen.Problem("Couldn't read that picture.")
+            }
+            when (chosen) {
+                is Chosen.OfStickers -> {
+                    sendSticker(peer, chosen.sticker)
+                    if (!chosen.sticker.gif) Graph.stickers.used(chosen.sticker) // (GIFs aren't collected.)
+                }
+                is Chosen.Picture -> withContext(Dispatchers.Main) { onPicture(Uri.fromFile(chosen.copy)) }
+                is Chosen.Problem -> withContext(Dispatchers.Main) { onProblem(chosen.why) }
+            }
+        }
+    }
+
+    /** What something chosen on the keyboard turned out to be. */
+    internal sealed interface Chosen {
+        data class OfStickers(val sticker: Sticker) : Chosen
+        data class Picture(val copy: File) : Chosen
+        data class Problem(val why: String) : Chosen
+    }
+
+    internal fun fromKeyboard(uri: Uri, stickers: Stickers = Graph.stickers): Chosen {
+        // A copy: the keyboard lets go of its picture soon.
+        val folder = File(app.cacheDir, "keyboard").apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        folder.listFiles()?.filter { it.lastModified() < now - 60 * 60_000L }?.forEach(File::delete)
+        val copy = File(folder, "$now-${random.nextInt(1_000_000)}")
+        val from = app.contentResolver.openInputStream(uri) ?: return Chosen.Problem("Couldn't read that picture.")
+        from.use { copy.outputStream().use(it::copyTo) }
+        val tooBig = Chosen.Problem("That one is too big to send. Try another.")
+        if (copy.length() > MAX_CHOSEN_BYTES) return tooBig
+        val bytes = copy.readBytes()
+        val about = StickerFile.read(bytes)
+        val fits = bytes.size <= Stickers.MAX_BYTES
+        val file = Uri.fromFile(copy)
+        val sticker = when {
+            about == null || about.format == StickerFile.Format.JPEG -> null
+            about.moving -> if (fits) stickers.keep(bytes) else return tooBig
+            // Big and nothing cut out of it: no sticker.
+            maxOf(about.width, about.height) > MAX_STICKER_SIDE && !stickers.cutOut(file) -> null
+            about.format == StickerFile.Format.WEBP && fits -> stickers.keep(bytes)
+            else -> stickers.fromPicture(file)?.let { stickers.keep(it) }
+        }
+        return if (sticker != null) Chosen.OfStickers(sticker) else Chosen.Picture(copy)
+    }
+
     fun sendLocation(peer: String, lat: Double, lng: Double, accuracyM: Float?): String =
         enqueue(peer, MsgType.LOCATION, null, location(lat, lng, accuracyM), null)
 
@@ -478,6 +578,55 @@ class Chats(private val app: Application) {
         .put("lng", lng)
         .apply { if (accuracyM != null) put("acc", accuracyM.toDouble()) }
 
+    /** Lets [peer] follow your ride [liveId]: [key] opens what your phone sends of it. */
+    fun sendLive(peer: String, liveId: String, key: String, startedAt: Long): String =
+        enqueue(
+            peer,
+            MsgType.LIVE,
+            null,
+            JSONObject().put("live", liveId).put("lk", key).put("since", startedAt).put("text", LIVE_FALLBACK),
+            null,
+        )
+
+    /** Your live ride is over for the people in [to]: their phones are told, too. */
+    fun liveEnded(liveId: String, to: List<String>, metres: Int, ms: Long) {
+        scope.launch {
+            for (peer in to) {
+                if (closeLive(liveId, peer, metres, ms)) changed(peer)
+                queueReceipt(peer, "le", "$liveId|$metres|$ms")
+            }
+            sendTrigger.trySend(Unit)
+        }
+    }
+
+    /** A ride of [peer] turned out to be over. */
+    internal fun liveOver(liveId: String, peer: String) {
+        LiveNotifications.cancel(app, liveId)
+        scope.launch { if (closeLive(liveId, peer, 0, 0)) changed(peer) }
+    }
+
+    /** How long a friend's live ride was in the end, in metres and milliseconds. Null until their phone has said so. */
+    internal suspend fun liveTotals(liveId: String, peer: String): Pair<Int, Long>? = withContext(io) {
+        db.liveMessages(peer).firstOrNull { it.data.optString("live") == liveId && it.data.optInt("m") > 0 }?.data?.let { it.optInt("m") to it.optLong("ms") }
+    }
+
+    private fun closeLive(liveId: String, peer: String, metres: Int, ms: Long): Boolean {
+        val messages = db.liveMessages(peer).filter { it.data.optString("live") == liveId }
+        for (m in messages) {
+            db.editData(m.id) {
+                remove("lk")
+                put("over", true)
+                if (metres > 0) put("m", metres).put("ms", ms)
+            }
+        }
+        return messages.isNotEmpty()
+    }
+
+    /** The rides you can still follow that began after [since], each with the rider's name. */
+    internal suspend fun liveOffers(since: Long): List<Pair<ChatMessage, String>> = withContext(io) {
+        db.liveOffers(since).mapNotNull { m -> db.contact(m.peer)?.takeIf { !it.removed }?.let { m to it.name } }
+    }
+
     /** Sends a failed message again. */
     fun retry(id: String) {
         scope.launch {
@@ -491,14 +640,15 @@ class Chats(private val app: Application) {
         sendTrigger.trySend(Unit)
     }
 
-    private fun enqueue(peer: String, type: MsgType, text: String?, extra: JSONObject, media: File?): String {
+    /** [upload] off: the file is only for showing the message here. */
+    private fun enqueue(peer: String, type: MsgType, text: String?, extra: JSONObject, media: File?, upload: Boolean = true): String {
         val id = newId()
         val now = System.currentTimeMillis()
         scope.launch {
             val message = ChatMessage(id, peer, true, type, text, JSONObject(extra.toString()), media?.path, MsgState.PENDING, now, now)
             db.insertMessage(message)
             db.touchContact(peer, now, 0)
-            db.queue(OutboxItem(id, peer, KIND_MSG, payloadOf(type, text, extra, now), media?.path, null, 0))
+            db.queue(OutboxItem(id, peer, KIND_MSG, payloadOf(type, text, extra, now), media?.path?.takeIf { upload }, null, 0))
             changed(peer)
             sendTrigger.trySend(Unit)
         }
@@ -520,7 +670,8 @@ class Chats(private val app: Application) {
         if (m.type == MsgType.VIDEO) {
             videos.queue(m.id, m.peer)
         } else {
-            db.queue(OutboxItem(m.id, m.peer, KIND_MSG, payloadOf(m.type, m.text, data, m.createdAt), m.media, null, 0))
+            val file = m.media?.takeIf { !data.has("own") } // (the app's own stickers go by name)
+            db.queue(OutboxItem(m.id, m.peer, KIND_MSG, payloadOf(m.type, m.text, data, m.createdAt), file, null, 0))
             sendTrigger.trySend(Unit)
         }
         changed(m.peer)
@@ -824,17 +975,28 @@ class Chats(private val app: Application) {
         val code = json.optString("t")
         var type = MsgType.of(code)
         var text = if (json.isNull("text")) null else json.optString("text")
-        val unknown = type.code != code || type in LOCAL_TYPES
+        // (A sticker of the app's own that this version doesn't have yet counts as unknown, too.)
+        val own = json.optString("own").takeIf { type == MsgType.STICKER && it.isNotEmpty() }?.let { Graph.stickers.own(it) }
+        val unknown = type.code != code || type in LOCAL_TYPES || (type == MsgType.STICKER && json.has("own") && own == null)
         if (unknown) {
             // From a newer version of the app: show something rather than nothing.
             type = MsgType.TEXT
-            text = text ?: "(A kind of message this version of Audio Router can't show. Update the app to see it.)"
+            text = text ?: "(A kind of message this version can't show. Update the app to see it.)"
+        } else if (type == MsgType.LIVE || type == MsgType.STICKER) {
+            text = null // (that's for older versions)
         }
         val data = JSONObject(json.toString()).apply {
             if (!unknown) remove("t") // (else kept, for after the update)
             remove("text")
             remove("at")
             LOCAL_STATE_KEYS.forEach(::remove)
+        }
+        // A sticker that's on this phone already isn't downloaded again.
+        val sticker = own?.path ?: data.optString("hash").takeIf { type == MsgType.STICKER }?.let { Graph.stickers.find(it)?.path }
+        if (sticker != null) {
+            data.optString("blob").takeIf { it.isNotEmpty() }?.let(::addBlobAck)
+            data.remove("blob")
+            data.remove("fk")
         }
         val now = System.currentTimeMillis()
         val sentAt = json.optLong("at", 0L).takeIf { it > 0 } ?: m.ts
@@ -846,7 +1008,7 @@ class Chats(private val app: Application) {
             type = type,
             text = text,
             data = data,
-            media = null,
+            media = sticker,
             state = if (open) MsgState.SEEN else MsgState.RECEIVED,
             createdAt = sentAt,
             sortAt = if (m.ts > 0) m.ts else now,
@@ -859,6 +1021,8 @@ class Chats(private val app: Application) {
         _incoming.tryEmit(message)
         if (type == MsgType.SOS) {
             ChatNotifications.showSos(app, contact, message)
+        } else if (type == MsgType.LIVE && data.has("lk")) {
+            if (!open) LiveNotifications.showStarted(app, contact, data.optString("live"))
         } else if (!open) {
             ChatNotifications.showConversation(app, contact, db.unseen(m.from))
         }
@@ -881,6 +1045,11 @@ class Chats(private val app: Application) {
             val m = db.message(id) ?: continue
             db.updateData(id, JSONObject(m.data.toString()).put("heard", true))
             any = true
+        }
+        for (over in json.optJSONArray("le")?.strings().orEmpty().take(MAX_LIVE_ENDS)) {
+            val (liveId, metres, ms) = (over.split('|') + listOf("", "")).take(3)
+            LiveNotifications.cancel(app, liveId)
+            any = closeLive(liveId, peer, metres.toIntOrNull() ?: 0, ms.toLongOrNull() ?: 0) || any
         }
         for (id in ids("x")) {
             val m = db.message(id) ?: continue
@@ -914,8 +1083,11 @@ class Chats(private val app: Application) {
                             continue
                         }
                         val plain = E2e.openFile(fileKey, sealed)
-                        val file = File(mediaDir, "${m.id}.${extensionFor(m.type)}")
-                        file.writeBytes(plain)
+                        val file = if (m.type == MsgType.STICKER) {
+                            Graph.stickers.keep(plain)?.let { File(it.path) } ?: throw E2e.OpenError("not a sticker")
+                        } else {
+                            File(mediaDir, "${m.id}.${extensionFor(m.type)}").apply { writeBytes(plain) }
+                        }
                         val data = JSONObject(m.data.toString()).apply {
                             remove("blob")
                             remove("fk")
@@ -931,6 +1103,7 @@ class Chats(private val app: Application) {
                         break
                     } catch (e: E2e.OpenError) {
                         markLost(m, "damaged")
+                        addBlobAck(blobId)
                     } catch (e: ServerError) {
                         if (e.retryable || e.status == 401) {
                             ok = false
@@ -1000,13 +1173,14 @@ class Chats(private val app: Application) {
     }
 
     /** Deletes files no message points at any more (left over from a cancelled recording, say). */
-    private fun cleanUpMedia() {
+    private suspend fun cleanUpMedia() {
         val used = db.mediaFiles()
         val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
         mediaDir.listFiles()?.forEach { file ->
             // A video's picture, and what's here of one still coming, are named after its message.
             if (file.path !in used && file.lastModified() < cutoff && !db.hasMessage(file.nameWithoutExtension)) file.delete()
         }
+        Graph.stickers.tidy(used)
     }
 
     // ---------------------------------------------------------------- calls in the history
@@ -1075,7 +1249,7 @@ class Chats(private val app: Application) {
 
     internal fun newId(): String = E2e.b64(ByteArray(16).also(random::nextBytes))
 
-    private fun friendly(e: Throwable): String = when (e) {
+    internal fun friendly(e: Throwable): String = when (e) {
         is IOException -> "No connection to the server."
         is ServerError -> when (e.code) {
             "not_found" -> "The server needs updating for this. Deploy the latest server (npx wrangler deploy in server/worker)."
@@ -1090,6 +1264,9 @@ class Chats(private val app: Application) {
         const val MIN_SERVER = 3
         const val MAX_TEXT = 1800
         const val MAX_CAPTION = 600
+        /** What's taken from the keyboard: a picture may be big (it's made smaller), a sticker isn't. */
+        private const val MAX_CHOSEN_BYTES = 30_000_000L
+        private const val MAX_STICKER_SIDE = 640
         const val MAX_CONTACTS = 500
         const val KIND_MSG = "msg"
         const val KIND_RCPT = "rcpt"
@@ -1100,6 +1277,8 @@ class Chats(private val app: Application) {
         private const val MAX_PAGES = 30
         private const val RECEIPT_IDS = 120
         private const val MAX_DROP = 200
+        private const val MAX_LIVE_ENDS = 20
+        private const val LIVE_FALLBACK = "🏍 I'm sharing my ride live. Update the app to follow it on the map."
         private const val START_GAP_MS = 20_000L
         private const val CONTACTS_GAP_MS = 60_000L
         private const val RECHECK_GAP_MS = 5_000L

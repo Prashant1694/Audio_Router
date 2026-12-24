@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.audiorouter.APP_NAME
 import com.audiorouter.Graph
 import com.audiorouter.call.CallControl
 import com.audiorouter.call.CallPhase
@@ -29,6 +30,9 @@ import com.audiorouter.data.RoomView
 import com.audiorouter.data.ServerError
 import com.audiorouter.data.str
 import com.audiorouter.ride.Locator
+import com.audiorouter.ride.track.RideLine
+import com.audiorouter.ride.track.TrackFilter
+import com.audiorouter.ride.track.TrackPoint
 import java.io.IOException
 import java.security.SecureRandom
 import java.util.Base64
@@ -83,6 +87,8 @@ data class RoomPeer(
     val muted: Boolean = false,
     val talking: Boolean = false,
     val position: RoomPosition? = null,
+    /** Rides: the way they rode since you both are in. */
+    val line: RideLine? = null,
 )
 
 data class RoomState(
@@ -97,6 +103,8 @@ data class RoomState(
     /** Rides: your position goes to the others. */
     val sharing: Boolean = false,
     val me: RoomPosition? = null,
+    /** Rides: the way you rode since you're in. */
+    val myLine: RideLine? = null,
     /** SystemClock.elapsedRealtime() when you got in. */
     val joinedAt: Long? = null,
     /** The connection to the server is up (the audio carries on without it for a while). */
@@ -153,6 +161,24 @@ class RoomManager(private val app: Application) {
     private val engine get() = Graph.calls.engine
     private val router get() = Graph.calls.router
 
+    /** The way someone rides, from the positions that come in. */
+    private class Way {
+        val line = RideLine()
+        private val filter = TrackFilter()
+
+        fun add(p: RoomPosition) {
+            val point = TrackPoint(
+                t = p.atMs,
+                lat = p.lat,
+                lng = p.lng,
+                speed = p.speedMps ?: Float.NaN,
+                bearing = p.bearing ?: Float.NaN,
+                acc = p.accuracyM ?: Float.NaN,
+            )
+            filter.add(point)?.let(line::append)
+        }
+    }
+
     /** Someone in the room, as far as this phone knows. */
     private class Member(
         var name: String,
@@ -164,7 +190,9 @@ class RoomManager(private val app: Application) {
         /** The server lost them, but their voice was coming through: still counted in for a moment ([grace]). */
         var offline: Boolean = false,
         var grace: Job? = null,
-    )
+    ) {
+        val way = Way()
+    }
 
     /** One stay in one room. Main thread. */
     private inner class Room(val roomId: String, val kind: String) : RoomSignaling.Listener {
@@ -184,6 +212,7 @@ class RoomManager(private val app: Application) {
         var ended = false
         var location: LocationListener? = null
         var lastFix: RoomPosition? = null
+        val way = Way()
         var lastGpsAt = 0L
         var lastPosSentAt = 0L
         /** This phone switched networks: renew every connection once the server is back. */
@@ -305,7 +334,10 @@ class RoomManager(private val app: Application) {
         members?.filter { it.uid != me }?.forEach { r.members[it.uid] = Member(it.name, joined = it.joined) }
         room = r
         val sharing = kind == RoomView.KIND_RIDE && Locator.hasPermission(app) && Graph.ride.prefs.current.shareInGroup
-        _state.value = RoomState(roomId, kind, name, createdBy, RoomPhase.JOINING, sharing = sharing, lowData = r.lowData)
+        _state.value = RoomState(
+            roomId, kind, name, createdBy, RoomPhase.JOINING,
+            sharing = sharing, lowData = r.lowData, myLine = r.way.line.takeIf { r.isRide },
+        )
         publish(r)
         if (!RoomService.start(app)) {
             room = null
@@ -379,7 +411,7 @@ class RoomManager(private val app: Application) {
     /** Rides: share where you are with the group, or stop. Returns why it can't, or null. */
     fun setSharing(on: Boolean): String? {
         val r = room ?: return null
-        if (on && !Locator.hasPermission(app)) return "Allow location for Audio Router first."
+        if (on && !Locator.hasPermission(app)) return "Allow location for $APP_NAME first."
         Graph.ride.prefs.update { it.copy(shareInGroup = on) }
         _state.update { it?.copy(sharing = on, me = if (on) it.me else null) }
         if (on) {
@@ -398,7 +430,7 @@ class RoomManager(private val app: Application) {
         val call = Graph.calls.state.value
         if (call != null && call.phase != CallPhase.ENDED) return "You're on a call. Hang up first."
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            return "Audio Router needs the microphone for group calls and rides."
+            return "$APP_NAME needs the microphone for group calls and rides."
         }
         if (Graph.account.uid == null) return "You're not signed in."
         return null
@@ -493,7 +525,7 @@ class RoomManager(private val app: Application) {
             }
             if (Graph.ride.state.value.active) {
                 Graph.speaker.say(
-                    if (invite.isRide) "$fromName asks you to ride together. Open Audio Router to join." else "$fromName is calling a group.",
+                    if (invite.isRide) "$fromName asks you to ride together. Open $APP_NAME to join." else "$fromName is calling a group.",
                     urgent = kind == RoomView.KIND_CALL,
                 )
             }
@@ -1047,7 +1079,7 @@ class RoomManager(private val app: Application) {
                     speedMps = msg.optDouble("spd").takeIf { !it.isNaN() }?.toFloat(),
                     bearing = msg.optDouble("brg").takeIf { !it.isNaN() }?.toFloat(),
                     atMs = msg.optLong("at", System.currentTimeMillis()),
-                ).takeIf { it.lat in -90.0..90.0 && it.lng in -180.0..180.0 }
+                ).takeIf { it.lat in -90.0..90.0 && it.lng in -180.0..180.0 }?.also(m.way::add)
             }
             else -> return
         }
@@ -1108,6 +1140,7 @@ class RoomManager(private val app: Application) {
 
     private fun setMyPosition(r: Room, pos: RoomPosition) {
         r.lastFix = pos
+        r.way.add(pos)
         _state.update { it?.takeIf { s -> s.roomId == r.roomId && s.sharing }?.copy(me = pos) ?: it }
         val now = SystemClock.elapsedRealtime()
         if (now - r.lastPosSentAt >= SEND_POSITION_EVERY_MS) {
@@ -1192,6 +1225,7 @@ class RoomManager(private val app: Application) {
                 muted = m.muted,
                 talking = m.talking,
                 position = m.position,
+                line = m.way.line.takeIf { r.isRide },
             )
         }.sortedWith(compareByDescending<RoomPeer> { it.joined }.thenBy { it.name.lowercase() })
         _state.update { it?.takeIf { s -> s.roomId == r.roomId && s.phase != RoomPhase.ENDED }?.copy(peers = peers) ?: it }
@@ -1238,8 +1272,8 @@ class RoomManager(private val app: Application) {
         const val TALK_EVERY_MS = 400L
         const val TALK_LEVEL = 0.03
         const val TALK_HOLD_MS = 1_200L
-        const val LOCATION_EVERY_MS = 2_000L
-        const val SEND_POSITION_EVERY_MS = 4_000L
+        const val LOCATION_EVERY_MS = 1_000L
+        const val SEND_POSITION_EVERY_MS = 1_800L
         const val PREFER_GPS_MS = 15_000L
         const val MAX_START_FIX_AGE_MS = 2 * 60_000L
     }

@@ -59,6 +59,12 @@
         android:name="android.hardware.sensor.accelerometer"
         android:required="false" />
 
+    <!-- Bringing stickers here: Android only says whether WhatsApp is installed to apps that ask by name. -->
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
     <application
         android:name=".AudioRouterApp"
         android:allowBackup="false"

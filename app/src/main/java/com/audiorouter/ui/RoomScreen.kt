@@ -127,7 +127,7 @@ import kotlinx.coroutines.launch
 
 /** The group call or ride you're in: who's there and talking, where they are (rides), mute, leave. */
 @Composable
-fun RoomScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun RoomScreen(vm: AppViewModel, onBack: () -> Unit, onOpenMap: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by Graph.rooms.state.collectAsStateWithLifecycle()
@@ -163,6 +163,7 @@ fun RoomScreen(vm: AppViewModel, onBack: () -> Unit) {
         onLeave = { confirmLeave = true },
         onChooseInput = { Graph.calls.chooseInput(it) },
         onChooseOutput = { Graph.calls.chooseOutput(it) },
+        onOpenMap = onOpenMap,
     )
 
     if (inviting) {
@@ -209,6 +210,7 @@ internal fun RoomContent(
     onLeave: () -> Unit,
     onChooseInput: (String) -> Unit,
     onChooseOutput: (String) -> Unit,
+    onOpenMap: () -> Unit = {},
 ) {
     val scroll = rememberScrollState()
     val scrolled by remember { derivedStateOf { scroll.value > 0 } }
@@ -230,7 +232,7 @@ internal fun RoomContent(
         ) {
             if (s.isRide) {
                 StatusLine(s, Modifier.align(Alignment.CenterHorizontally))
-                RadarCard(s, onShare)
+                RadarCard(s, onShare, onOpenMap)
             } else {
                 GroupHero(s)
             }
@@ -504,7 +506,7 @@ private fun headingOf(me: RoomPosition): Double? = me.bearing?.takeIf { (me.spee
 
 /** Rides: the radar while you share where you are, or why there's none and how to start. */
 @Composable
-private fun RadarCard(s: RoomState, onShare: (Boolean) -> Unit) {
+private fun RadarCard(s: RoomState, onShare: (Boolean) -> Unit, onOpenMap: () -> Unit) {
     CardColumn {
         AnimatedContent(
             targetState = s.sharing,
@@ -515,7 +517,16 @@ private fun RadarCard(s: RoomState, onShare: (Boolean) -> Unit) {
             label = "radar",
         ) { sharing ->
             if (sharing) {
-                Radar(s, Modifier.padding(12.dp))
+                Column {
+                    Radar(s, Modifier.padding(12.dp))
+                    ActionRow(
+                        icon = R.drawable.ic_map,
+                        title = "See everyone on the 3D map",
+                        subtitle = "Ride along with each of them",
+                        onClick = onOpenMap,
+                        chevron = true,
+                    )
+                }
             } else {
                 Column(
                     Modifier
@@ -817,14 +828,18 @@ fun PickPeopleDialog(
     onDismiss: () -> Unit,
     nameField: Boolean = false,
     max: Int = 9,
+    /** Picked already when it opens. */
+    initial: List<String> = emptyList(),
+    note: String? = null,
 ) {
-    var picked by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var picked by rememberSaveable { mutableStateOf(initial.filter { uid -> contacts.any { it.uid == uid } }.take(max)) }
     var name by rememberSaveable { mutableStateOf("") }
     GlassDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 8.dp))
                 if (nameField) {
                     OutlinedTextField(
                         value = name,

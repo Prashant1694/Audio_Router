@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
 import androidx.core.net.toUri
 import com.audiorouter.Graph
@@ -395,7 +396,8 @@ class VideoLanes internal constructor(
     /** At each start: gives back access to videos in the gallery that nothing here needs any more. */
     internal fun tidy() {
         val needed = db.videoSources()
-        app.contentResolver.persistedUriPermissions.filter { it.uri.toString() !in needed }.forEach {
+        // (A whole folder is WhatsApp's with the stickers, not a video: see StickerImport.)
+        app.contentResolver.persistedUriPermissions.filter { !DocumentsContract.isTreeUri(it.uri) && it.uri.toString() !in needed }.forEach {
             runCatching { app.contentResolver.releasePersistableUriPermission(it.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
     }

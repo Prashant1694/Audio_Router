@@ -7,6 +7,7 @@ import android.media.AudioDeviceInfo
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.audiorouter.APP_NAME
 import com.audiorouter.Graph
 import com.audiorouter.data.CallSignaling
 import com.audiorouter.data.CallStates
@@ -223,7 +224,7 @@ class CallManager(private val app: Application) {
                 }
                 ServerApi.RingResult.Unreachable -> {
                     log("${s.peerName}'s phone isn't registered for calls")
-                    finish(s, "${s.peerName} can't get calls right now. They need to open Audio Router once, with internet.")
+                    finish(s, "${s.peerName} can't get calls right now. They need to open the app once, with internet.")
                 }
                 is ServerApi.RingResult.Failed -> {
                     log("Couldn't ring ${s.peerName}'s phone: ${ring.reason}")
@@ -395,7 +396,7 @@ class CallManager(private val app: Application) {
                 accept()
             } else {
                 log("Couldn't answer by itself: Android doesn't allow the mic in the background yet")
-                update(s) { it.copy(autoAnswerAt = null, notice = "Couldn't answer by itself. Open Audio Router once during a ride to allow it.") }
+                update(s) { it.copy(autoAnswerAt = null, notice = "Couldn't answer by itself. Open $APP_NAME once during a ride to allow it.") }
                 ringer.start()
             }
         }
@@ -886,6 +887,7 @@ class CallManager(private val app: Application) {
 
         val connectedAt = _state.value?.takeIf { it.callId == s.callId }?.connectedAt
         val outcome = outcomeOf(s, reason, connected = connectedAt != null)
+        connectedAt?.let { Graph.ride.onCallEnded(s.peerName, SystemClock.elapsedRealtime() - it) }
         Graph.chats.logCall(
             s.peerId,
             outgoing = s.direction == CallDirection.OUTGOING,
@@ -958,7 +960,7 @@ class CallManager(private val app: Application) {
         val s = session ?: return "There's no call to record."
         val st = _state.value ?: return "There's no call to record."
         if (st.phase != CallPhase.ACTIVE && st.phase != CallPhase.RECONNECTING) return "Recording can start once the call is connected."
-        if (!st.peerControls) return "${s.peerName}'s Audio Router is too old to agree to recording. Ask them to update it."
+        if (!st.peerControls) return "${s.peerName}'s app is too old to agree to recording. Ask them to update it."
         if (st.recording != RecordState.NONE) return null
         if (s.control?.send(CallControl.rec("ask")) != true) return "Couldn't reach ${s.peerName}'s phone. Try again."
         log("Asked ${s.peerName} to agree to recording")

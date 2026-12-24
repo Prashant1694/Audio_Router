@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import com.audiorouter.APP_NAME
 import com.audiorouter.Graph
 import com.audiorouter.R
 import com.audiorouter.qr.Ecc
@@ -87,7 +88,7 @@ fun TransferScreen(onBack: () -> Unit, onSignedOut: () -> Unit) {
         ) {
             CardColumn {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Step(1, "Install Audio Router on the new phone and open it.")
+                    Step(1, "Install $APP_NAME on the new phone and open it.")
                     Step(2, "On its welcome screen, tap \"Moving from another phone? Scan its code\".")
                     Step(3, "Show the code below and let the new phone scan it.")
                     Step(4, "Then sign out here.")
@@ -96,7 +97,7 @@ fun TransferScreen(onBack: () -> Unit, onSignedOut: () -> Unit) {
             InfoBanner(
                 title = "Only for your own new phone",
                 text = "The code lets a phone become you: take your calls and read your new messages. Don't show it to anyone else. " +
-                    "Your contacts and friend code move along; chat history stays on this phone.",
+                    "Your contacts and friend code move along; chats, rides and stickers stay on this phone.",
                 tone = Tone.ATTENTION,
             )
             AnimatedVisibility(
@@ -140,7 +141,7 @@ fun TransferScreen(onBack: () -> Unit, onSignedOut: () -> Unit) {
             text = {
                 Text(
                     "Do this only once the new phone works (it shows your contacts). This phone forgets your account " +
-                        "and deletes its chat history.",
+                        "and deletes its chats, rides and stickers.",
                 )
             },
             confirmButton = {
@@ -148,7 +149,9 @@ fun TransferScreen(onBack: () -> Unit, onSignedOut: () -> Unit) {
                     onClick = {
                         confirmSignOut = false
                         scope.launch {
+                            Graph.ride.wipe()
                             Graph.chats.wipe()
+                            Graph.stickers.wipe()
                             AppShortcuts.clear(context.applicationContext)
                             Graph.account.signOut()
                             onSignedOut()

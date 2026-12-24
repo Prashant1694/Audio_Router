@@ -23,7 +23,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -111,11 +110,13 @@ class RideService : Service() {
     private fun configureSensors() {
         val s = Graph.ride.prefs.current
         val ride = Graph.ride.state.value
-        val gps = ride.locationReady && (s.crashDetection || (s.arrivalAlerts && s.places.isNotEmpty()))
+        val record = ride.locationReady && (s.recordRides || Graph.ride.lineWanted.value)
+        val gps = ride.locationReady && (record || s.crashDetection || (s.arrivalAlerts && s.places.isNotEmpty()))
         val config = RideSensors.Config(
             crash = s.crashDetection,
             level = s.crashLevel,
-            gpsIntervalMs = if (!gps) 0L else if (s.crashDetection) CRASH_GPS_MS else ARRIVAL_GPS_MS,
+            gpsIntervalMs = if (!gps) 0L else if (s.crashDetection || record) RIDE_GPS_MS else ARRIVAL_GPS_MS,
+            pressure = record,
         )
         var current = sensors
         if (current == null || current.config != config) {
@@ -128,25 +129,28 @@ class RideService : Service() {
                 onImpact = manager::onImpact,
                 onCleared = manager::onCleared,
                 onFix = manager::onFix,
+                onPressure = manager.recorder::onPressure,
             ).also { it.start() }
             sensors = current
             manager.sensors = current
         }
-        if (current.crashActive) holdWakeLock() else releaseWakeLock()
+        if (current.crashActive || (record && current.gpsActive)) holdWakeLock() else releaseWakeLock()
         Graph.ride.onSensors(current.crashActive, current.gpsActive)
+        Graph.ride.onRecording(record && current.gpsActive)
     }
 
     private fun observe() {
         scope.launch {
-            Graph.ride.settings
-                .map { Triple(it.crashDetection, it.crashLevel, it.arrivalAlerts && it.places.isNotEmpty()) }
+            combine(Graph.ride.settings, Graph.ride.lineWanted) { s, line ->
+                listOf(s.crashDetection, s.crashLevel, s.arrivalAlerts && s.places.isNotEmpty(), s.recordRides, line)
+            }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { if (Graph.ride.state.value.active) configureSensors() }
         }
         scope.launch {
-            combine(Graph.ride.state, Graph.ride.settings) { r, s ->
-                listOf(r.active, r.crashWatch, r.gpsOn, r.micReady, r.locationReady, r.helmetConnected, s.crashDetection)
+            combine(Graph.ride.state, Graph.ride.settings, Graph.live.sharing) { r, s, live ->
+                listOf(r.active, r.crashWatch, r.gpsOn, r.micReady, r.locationReady, r.helmetConnected, s.crashDetection, live?.followers)
             }.distinctUntilChanged().collect {
                 val ride = Graph.ride.state.value
                 if (ride.active) {
@@ -162,7 +166,7 @@ class RideService : Service() {
     @SuppressLint("WakelockTimeout")
     private fun holdWakeLock() {
         if (wakeLock != null) return
-        // The accelerometer only reports while the processor is awake.
+        // The accelerometer only reports while the processor is awake, and no part of the ride should be missing.
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AudioRouter:ride")
             .apply {
@@ -202,7 +206,7 @@ class RideService : Service() {
         const val ACTION_REFRESH = "com.audiorouter.ride.REFRESH"
         private const val EXTRA_BY = "by"
         private const val MAX_RIDE_MS = 12 * 60 * 60_000L
-        private const val CRASH_GPS_MS = 1_000L
+        private const val RIDE_GPS_MS = 1_000L
         private const val ARRIVAL_GPS_MS = 10_000L
 
         fun startIntent(context: Context, by: StartedBy): Intent =

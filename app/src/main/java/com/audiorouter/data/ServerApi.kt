@@ -238,6 +238,37 @@ class ServerApi(
         return sockets.newWebSocket(request, listener)
     }
 
+    // ------------------------------------------------------------------ rides shared live
+
+    /** Lets [to] follow a ride of yours. Safe to repeat with the same [liveId]; that adds people. */
+    suspend fun createLive(liveId: String, to: List<String>): LiveView =
+        LiveView.parse(call("POST", "/v1/live", JSONObject().put("liveId", liveId).put("to", JSONArray(to))).getJSONObject("live"))
+
+    suspend fun addToLive(liveId: String, to: List<String>): LiveView =
+        LiveView.parse(call("POST", "/v1/live/$liveId", JSONObject().put("type", "add").put("to", JSONArray(to))).getJSONObject("live"))
+
+    suspend fun removeFromLive(liveId: String, uid: String): LiveView =
+        LiveView.parse(call("POST", "/v1/live/$liveId", JSONObject().put("type", "remove").put("uid", uid)).getJSONObject("live"))
+
+    /** The ride is over: the server forgets it at once. (Fine if it already has.) */
+    suspend fun endLive(liveId: String) {
+        try {
+            call("POST", "/v1/live/$liveId", JSONObject().put("type", "end"))
+        } catch (e: ServerError) {
+            if (e.status != 404) throw e
+        }
+    }
+
+    /** A live ride's messages, for its rider and followers. [from]: the first piece of its line that's wanted. */
+    fun openLiveSocket(liveId: String, from: Int, listener: WebSocketListener): WebSocket? {
+        val auth = token() ?: return null
+        val request = Request.Builder()
+            .url("$base/v1/live/$liveId/ws?from=$from")
+            .header("Authorization", "Bearer $auth")
+            .build()
+        return sockets.newWebSocket(request, listener)
+    }
+
     // ------------------------------------------------------------------ network helpers
 
     /** STUN/TURN servers for a call, cached as long as the server says they stay valid (at most an hour). */

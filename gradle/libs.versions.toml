@@ -29,6 +29,8 @@ media3 = "1.11.2"
 # Tests only: renders screens to PNG files on the computer (./gradlew.bat screenshots).
 robolectric = "4.18.1"
 roborazzi = "1.82.0"
+# Cuts the areas of the 3D map into triangles (10 KB, no dependencies).
+earcut = "3.0.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -53,6 +55,7 @@ haze-blur = { group = "dev.chrisbanes.haze", name = "haze-blur", version.ref = "
 androidx-media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }
 androidx-media3-effect = { group = "androidx.media3", name = "media3-effect", version.ref = "media3" }
 androidx-media3-container = { group = "androidx.media3", name = "media3-container", version.ref = "media3" }
+earcut4j = { group = "org.maplibre", name = "earcut4j", version.ref = "earcut" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
 roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }

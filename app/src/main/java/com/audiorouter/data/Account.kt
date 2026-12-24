@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.edit
+import com.audiorouter.APP_NAME
 import com.audiorouter.Graph
 import com.google.firebase.messaging.FirebaseMessaging
 import java.io.IOException
@@ -183,7 +184,7 @@ class Account(context: Context) {
     /** Becomes the account in a transfer code from another phone. Throws with a friendly message. */
     suspend fun importTransfer(text: String) {
         val json = runCatching { org.json.JSONObject(text) }.getOrNull()
-        require(json != null && json.optInt("v") == 1) { "That isn't an Audio Router transfer code." }
+        require(json != null && json.optInt("v") == 1) { "That isn't a transfer code from $APP_NAME." }
         val uid = json.optString("u")
         val secret = json.optString("s")
         val privateText = json.optString("k")
@@ -351,7 +352,7 @@ class Account(context: Context) {
             e.code == "directory_full" -> "The server's people list is full."
             e.code == "bad_name" -> "Please use a different name (1 to $MAX_NAME characters)."
             e.status == 404 ->
-                "There's no Audio Router server at the address this app was built with (audioRouter.serverUrl). " +
+                "There's no $APP_NAME server at the address this app was built with (audioRouter.serverUrl). " +
                     "Check the address, or deploy the latest server."
             else -> "The server said: ${e.code} (HTTP ${e.status})."
         }

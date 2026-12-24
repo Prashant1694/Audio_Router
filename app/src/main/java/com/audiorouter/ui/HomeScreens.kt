@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.audiorouter.APP_NAME
 import com.audiorouter.Graph
 import com.audiorouter.R
 import com.audiorouter.call.CallPhase
@@ -247,13 +248,13 @@ internal fun WelcomeContent(busy: Boolean, error: String?, onSignIn: (String) ->
             reach = 0.32f,
         ) { BrandMark(size = 88.dp) }
         Text(
-            "Welcome to Audio Router",
+            "Welcome to $APP_NAME",
             style = MaterialTheme.typography.headlineLarge,
             textAlign = TextAlign.Center,
             modifier = Modifier.appear(1),
         )
         Text(
-            "Free, clear calls and messages between phones that have this app, with your helmet mic and your earphones working together.",
+            "Free calls, messages and live rides between phones that have this app, with your helmet mic and your earphones working together.",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -763,6 +764,8 @@ private fun previewLine(summary: ChatSummary): Pair<String, Boolean> {
     val last = summary.last
     if (contact.riding) {
         val note = last?.let { ChatText.preview(it) }
+        // (That says it already.)
+        if (note != null && last.type == MsgType.LIVE && !last.outgoing && !last.liveIsOver()) return note to (contact.unread > 0)
         return (if (note != null) "🏍 Riding · $note" else "🏍 Riding now") to (contact.unread > 0)
     }
     if (last == null) return (lastSeenText(contact.seenAt) ?: "Say hello") to false

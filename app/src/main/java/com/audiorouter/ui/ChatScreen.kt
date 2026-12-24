@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,11 +28,18 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -49,13 +57,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -67,6 +73,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.delete
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -86,6 +98,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -93,6 +106,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -136,6 +151,7 @@ import com.audiorouter.chat.MsgType
 import com.audiorouter.media.Photos
 import com.audiorouter.media.VoiceRecorder
 import com.audiorouter.ride.Locator
+import com.audiorouter.stickers.Sticker
 import com.audiorouter.ui.design.BlurBehindWindow
 import com.audiorouter.ui.design.CallButton
 import com.audiorouter.ui.design.GlassDialog
@@ -179,6 +195,10 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenContact: () -> Unit,
     openCall: () -> Unit,
+    /** Shows a live ride on the map: a friend's by its id, null for your own. */
+    onOpenLive: (String?) -> Unit = {},
+    /** Opens the screen that brings more stickers here. */
+    onOpenStickers: () -> Unit = {},
 ) {
     val chats = Graph.chats
     val contact by remember(peer) { chats.contact(peer) }.collectAsStateWithLifecycle(initialValue = null)
@@ -195,6 +215,7 @@ fun ChatScreen(
 
     // The photo or video on screen (its file).
     var viewing by rememberSaveable(peer) { mutableStateOf<String?>(null) }
+    var bigSticker by remember(peer) { mutableStateOf<Sticker?>(null) }
     val c = contact
     val name = c?.name ?: "…"
     val listState = rememberLazyListState()
@@ -246,14 +267,21 @@ fun ChatScreen(
                 } else if (c != null && c.key == null) {
                     ChatNotice(
                         title = "${c.name} can't get messages yet",
-                        text = "Their app is too old for messages. Calls still work. Ask them to update Audio Router.",
+                        text = "Their app is too old for messages. Calls still work. Ask them to update it.",
                     )
                 }
             }
         },
         bottomBar = {
             if (c != null && !c.removed) {
-                Composer(peer = peer, enabled = c.key != null, inCall = inCall, recordNow = recordNow, onRecordNow = { recordNow = false })
+                Composer(
+                    peer = peer,
+                    enabled = c.key != null,
+                    inCall = inCall,
+                    recordNow = recordNow,
+                    onRecordNow = { recordNow = false },
+                    onOpenStickers = onOpenStickers,
+                )
             } else {
                 Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
             }
@@ -268,6 +296,12 @@ fun ChatScreen(
                 following = following,
                 onOpen = { viewing = it.path },
                 onCallBack = { c?.let { callPerson(it.toPerson()) } },
+                onOpenLive = onOpenLive,
+                onOpenSticker = { m ->
+                    val file = m.media?.let(::File) ?: return@MessageList
+                    Graph.stickers.load()
+                    scope.launch { bigSticker = Graph.stickers.about(file, m.data.optString("emoji").ifEmpty { null }) }
+                },
             )
             // Scrolled back through older messages: a way down to the newest.
             val away by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
@@ -292,6 +326,27 @@ fun ChatScreen(
     viewing?.let { path ->
         val file = File(path)
         if (file.extension == "mp4") VideoViewer(file, onClose = { viewing = null }) else PhotoViewer(file, onClose = { viewing = null })
+    }
+    bigSticker?.let { s ->
+        val book by Graph.stickers.book.collectAsStateWithLifecycle()
+        StickerViewer(
+            s,
+            liked = book?.liked.orEmpty().any { it.hash == s.hash },
+            onLike = {
+                Graph.stickers.like(s, it)
+                bigSticker = null
+            },
+            onClose = { bigSticker = null },
+            onSend = if (c != null && !c.removed && c.key != null) {
+                {
+                    bigSticker = null
+                    Graph.chats.sendSticker(peer, s)
+                    Graph.stickers.used(s)
+                }
+            } else {
+                null
+            },
+        )
     }
 }
 
@@ -428,6 +483,9 @@ internal fun MessageList(
     onCallBack: () -> Unit,
     /** Keep the newest message in view as more come in. */
     following: Boolean = true,
+    /** A live ride was tapped: a friend's by its id, null for your own. */
+    onOpenLive: (String?) -> Unit = {},
+    onOpenSticker: (ChatMessage) -> Unit = {},
 ) {
     // What was there when the chat opened stays put; messages that arrive later pop in.
     val initial = remember(messages != null) { messages?.mapTo(HashSet()) { it.id } }
@@ -469,7 +527,7 @@ internal fun MessageList(
                 is ChatRow.Day -> DayLabel(row.at, Modifier.animateItem())
                 is ChatRow.Msg -> {
                     val pop = remember(row.key) { initial != null && row.key !in initial && popped.add(row.key) }
-                    MessageRow(row, peerName, pop, onOpen, onCallBack, Modifier.animateItem(fadeInSpec = null))
+                    MessageRow(row, peerName, pop, onOpen, onCallBack, onOpenLive, onOpenSticker, Modifier.animateItem(fadeInSpec = null))
                 }
             }
         }
@@ -543,6 +601,8 @@ private fun bubbleStyle(m: ChatMessage): BubbleStyle {
     val lit = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.32f), Color.White.copy(alpha = 0.04f)))
     return when {
         m.type == MsgType.SOS -> BubbleStyle(HangUpBrush, Color.White, lit, HangUpRed)
+        // A sticker stands on the background itself.
+        m.type == MsgType.STICKER -> BubbleStyle(SolidColor(Color.Transparent), colors.onSurface, SolidColor(Color.Transparent), null)
         // Yours: the palette's gradient, glowing a little.
         m.outgoing -> BubbleStyle(heroBrush(), Color.White, lit, colors.heroColors().first())
         // Theirs: frosted glass.
@@ -560,6 +620,8 @@ private fun MessageRow(
     pop: Boolean,
     onOpen: (File) -> Unit,
     onCallBack: () -> Unit,
+    onOpenLive: (String?) -> Unit,
+    onOpenSticker: (ChatMessage) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val m = row.m
@@ -596,7 +658,8 @@ private fun MessageRow(
     val arrival = remember { Animatable(if (pop) 0f else 1f) }
     LaunchedEffect(Unit) { if (pop) arrival.animateTo(1f, Springs.bouncy()) }
     val interaction = remember { MutableInteractionSource() }
-    val tight = m.type == MsgType.PHOTO || m.type == MsgType.VIDEO || (m.type == MsgType.LOCATION && m.lat != null)
+    val bare = m.type == MsgType.STICKER
+    val tight = m.type == MsgType.PHOTO || m.type == MsgType.VIDEO || m.type == MsgType.LIVE || (m.type == MsgType.LOCATION && m.lat != null)
     val inset = if (tight) 10.dp else 0.dp
     Column(
         modifier
@@ -623,17 +686,31 @@ private fun MessageRow(
                             Modifier
                         },
                     )
-                    .clip(shape)
-                    .background(style.fill)
-                    .border(1.dp, style.edge, shape)
+                    .then(
+                        if (bare) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .clip(shape)
+                                .background(style.fill)
+                                .border(1.dp, style.edge, shape)
+                        },
+                    )
                     .combinedClickable(
                         interactionSource = interaction,
-                        indication = ripple(color = style.content),
+                        indication = if (bare) null else ripple(color = style.content),
                         onLongClickLabel = MESSAGE_OPTIONS,
                         onLongClick = { menu = true },
-                        onClick = { if (failed) Graph.chats.retry(m.id) },
+                        onClickLabel = if (bare) "Show it big" else null,
+                        onClick = { if (failed) Graph.chats.retry(m.id) else if (bare) onOpenSticker(m) },
                     )
-                    .padding(if (tight) PaddingValues(4.dp) else PaddingValues(horizontal = 14.dp, vertical = 9.dp)),
+                    .padding(
+                        when {
+                            bare -> PaddingValues(2.dp)
+                            tight -> PaddingValues(4.dp)
+                            else -> PaddingValues(horizontal = 14.dp, vertical = 9.dp)
+                        },
+                    ),
                 verticalArrangement = Arrangement.spacedBy(if (tight) 6.dp else 3.dp),
             ) {
                 CompositionLocalProvider(LocalContentColor provides style.content) {
@@ -644,12 +721,20 @@ private fun MessageRow(
                         onOpen = if (failed) ({ Graph.chats.retry(m.id) }) else onOpen,
                         onMenu = { menu = true },
                         onCallBack = onCallBack,
+                        onOpenLive = onOpenLive,
                     )
                     MetaLine(
                         m,
-                        Modifier
-                            .align(Alignment.End)
-                            .padding(end = inset, bottom = if (tight) 4.dp else 0.dp),
+                        if (bare) {
+                            Modifier
+                                .align(if (m.outgoing) Alignment.End else Alignment.Start)
+                                .glass(CircleShape, GlassLevel.Card, shadow = false)
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                        } else {
+                            Modifier
+                                .align(Alignment.End)
+                                .padding(end = inset, bottom = if (tight) 4.dp else 0.dp)
+                        },
                     )
                 }
             }
@@ -681,15 +766,40 @@ private fun MetaLine(m: ChatMessage, modifier: Modifier) {
             style = MaterialTheme.typography.labelSmall.tabular(),
             color = tint,
         )
-        if (m.outgoing) StateTick(m.state, tint = tint, readTint = if (m.type == MsgType.SOS) Color.White else ReadTick)
+        if (m.outgoing) {
+            StateTick(
+                m.state,
+                tint = tint,
+                readTint = when (m.type) {
+                    MsgType.SOS -> Color.White
+                    MsgType.STICKER -> MaterialTheme.colorScheme.primary // (on glass, not on the gradient)
+                    else -> ReadTick
+                },
+            )
+        }
     }
 }
 
-/** Long-press on a message: copy, read aloud, map link, send again, delete. */
+/** Long-press on a message: copy, read aloud, map link, keep a sticker, send again, delete. */
 @Composable
 private fun MessageMenu(m: ChatMessage, failed: Boolean, expanded: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     GlassMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        val sticker = m.media?.takeIf { m.type == MsgType.STICKER }
+        if (sticker != null) {
+            LaunchedEffect(Unit) { Graph.stickers.load() }
+            val book by Graph.stickers.book.collectAsStateWithLifecycle()
+            val file = File(sticker)
+            val liked = book?.liked.orEmpty().any { it.hash == file.nameWithoutExtension }
+            GlassMenuItem(if (liked) "Remove from favourites" else "Add to favourites", icon = R.drawable.ic_star, onClick = {
+                onDismiss()
+                scope.launch {
+                    val s = Graph.stickers.about(file, m.data.optString("emoji").ifEmpty { null }) ?: return@launch
+                    Graph.stickers.like(s, !liked)
+                }
+            })
+        }
         val text = m.text
         if (!text.isNullOrBlank()) {
             GlassMenuItem("Copy text", icon = R.drawable.ic_content_copy, onClick = {
@@ -734,6 +844,7 @@ private fun MessageBody(
     onOpen: (File) -> Unit,
     onMenu: () -> Unit,
     onCallBack: () -> Unit,
+    onOpenLive: (String?) -> Unit,
 ) {
     when (m.type) {
         MsgType.TEXT -> Text(m.text.orEmpty(), style = MaterialTheme.typography.bodyLarge)
@@ -755,6 +866,8 @@ private fun MessageBody(
         }
         MsgType.VIDEO -> VideoThumb(m, onOpen, onMenu)
         MsgType.LOCATION -> LocationBody(m, if (m.outgoing) "Your location" else "$peerName's location", inset, onMenu)
+        MsgType.LIVE -> LiveRideBody(m, peerName, inset, onOpen = { onOpenLive(if (m.outgoing) null else m.data.optString("live")) }, onMenu)
+        MsgType.STICKER -> StickerBody(m)
         MsgType.SOS -> {
             val crash = m.data.optString("reason") == "crash"
             Text(
@@ -1082,8 +1195,9 @@ private fun MapTile(onClick: () -> Unit, onMenu: () -> Unit) {
 
 /** A small button inside a bubble, in the bubble's text colour. */
 @Composable
-private fun BubbleChip(text: String, onClick: () -> Unit) {
-    val content = LocalContentColor.current
+internal fun BubbleChip(text: String, strong: Boolean = false, onClick: () -> Unit) {
+    val content = if (strong) Color.White else LocalContentColor.current
+    val ground = if (strong) heroBrush() else SolidColor(content.copy(alpha = 0.14f))
     Text(
         text,
         style = MaterialTheme.typography.labelLarge,
@@ -1094,7 +1208,7 @@ private fun BubbleChip(text: String, onClick: () -> Unit) {
                 pressed = 0.94f,
                 surface = Modifier
                     .clip(CircleShape)
-                    .background(content.copy(alpha = 0.14f)),
+                    .background(ground),
                 onClick = onClick,
             )
             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1162,14 +1276,23 @@ private fun CallLine(m: ChatMessage, onCallBack: () -> Unit, modifier: Modifier 
 }
 
 /**
- * The box at the bottom: text, or a voice note being recorded; photo, video and location buttons.
- * [recordNow]: starts a voice note right away, once (told by [onRecordNow]).
+ * The box at the bottom: text, or a voice note being recorded; stickers, photo, video and location
+ * buttons. [recordNow]: starts a voice note right away, once (told by [onRecordNow]).
  */
 @Composable
-internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow: Boolean = false, onRecordNow: () -> Unit = {}) {
+internal fun Composer(
+    peer: String,
+    enabled: Boolean,
+    inCall: Boolean,
+    recordNow: Boolean = false,
+    onRecordNow: () -> Unit = {},
+    onOpenStickers: () -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by rememberSaveable(peer) { mutableStateOf("") }
+    val text = rememberTextFieldState()
+    val panel = rememberStickerSpace(peer)
+    var pasted by remember { mutableStateOf<Uri?>(null) }
     var attachMenu by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
     var confirmLocation by remember { mutableStateOf(false) }
@@ -1183,6 +1306,7 @@ internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow
             context.toast("You can't record a voice message during a call.")
             return
         }
+        panel.close()
         scope.launch {
             val file = Graph.chats.newMediaFile("voice", "m4a")
             val result = recorder.record(file, VoiceRecorder.Options(input = AudioPorts.preferredMic(context)))
@@ -1224,11 +1348,26 @@ internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow
         if (result.values.any { it }) shareLocation() else context.toast("Sharing where you are needs location access.")
     }
 
-    Column(
+    StickerSpace(
+        panel,
         Modifier
             .fillMaxWidth()
-            .frosted(RectangleShape, GlassLevel.Bar, edge = false)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+            .frosted(RectangleShape, GlassLevel.Bar, edge = false),
+        stickers = { space ->
+            val book by Graph.stickers.book.collectAsStateWithLifecycle()
+            LaunchedEffect(Unit) { Graph.stickers.load() }
+            StickerPanel(
+                book,
+                onSend = { s ->
+                    Graph.chats.sendSticker(peer, s)
+                    Graph.stickers.used(s)
+                },
+                onAdd = onOpenStickers,
+                actions = remember { YourStickers },
+                modifier = Modifier.fillMaxSize(),
+                bottomSpace = space,
+            )
+        },
     ) {
         Box(
             Modifier
@@ -1283,22 +1422,40 @@ internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow
                         }
                     }
                     MessageField(
-                        value = text,
-                        onValueChange = { text = it.take(Chats.MAX_TEXT) },
+                        text = text,
                         enabled = enabled,
                         placeholder = if (locating) "Finding where you are…" else "Message",
-                        modifier = Modifier.weight(1f),
+                        stickersOpen = panel.open,
+                        onStickers = { if (panel.open) panel.type() else panel.show() },
+                        onPicture = { uri, fromKeyboard ->
+                            if (fromKeyboard) {
+                                Graph.chats.sendFromKeyboard(peer, uri, onPicture = { pasted = it }, onProblem = { context.applicationContext.toast(it) })
+                            } else {
+                                pasted = uri
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(panel.field)
+                            .onFocusChanged { if (it.isFocused) panel.typing() },
                     )
                     SendButton(
-                        hasText = text.isNotBlank(),
+                        hasText = text.text.isNotBlank(),
                         enabled = enabled,
-                        onSend = { if (Graph.chats.sendText(peer, text)) text = "" },
+                        onSend = { if (Graph.chats.sendText(peer, text.text.toString())) text.clearText() },
                         onRecord = {
                             if (context.isGranted(Manifest.permission.RECORD_AUDIO)) startRecording() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
                         },
                     )
                 }
             }
+        }
+    }
+
+    pasted?.let { uri ->
+        PastedPicture(uri, onDismiss = { pasted = null }) {
+            pasted = null
+            Graph.chats.sendPicked(peer, uri) { problem -> context.applicationContext.toast(problem) }
         }
     }
 
@@ -1325,37 +1482,111 @@ internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow
     }
 }
 
-/** The text box: a glass pill that grows to five lines. */
+/**
+ * The text box: a glass pill that grows to five lines, with the sticker button at its end.
+ * [onPicture]: the keyboard gave a sticker, GIF or picture (true), or one was pasted (false).
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    text: TextFieldState,
     enabled: Boolean,
     placeholder: String,
+    stickersOpen: Boolean,
+    onStickers: () -> Unit,
+    onPicture: (Uri, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val picture by rememberUpdatedState(onPicture)
+    val pictures = remember {
+        ReceiveContentListener { content ->
+            if (!content.hasMediaType(MediaType.Image)) return@ReceiveContentListener content
+            content.consume { item ->
+                val uri = item.uri
+                if (uri != null) picture(uri, content.source == TransferableContent.Source.Keyboard)
+                uri != null
+            }
+        }
+    }
     BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+        state = text,
         enabled = enabled,
+        inputTransformation = remember { InputTransformation { if (length > Chats.MAX_TEXT) delete(Chats.MAX_TEXT, length) } },
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        maxLines = 5,
+        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
         modifier = modifier
+            .contentReceiver(pictures)
             .heightIn(min = 48.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
             .glass(RoundedCornerShape(24.dp), GlassLevel.Card, shadow = false),
-        decorationBox = { field ->
-            Box(Modifier.padding(horizontal = 18.dp, vertical = 13.dp), contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) {
-                    Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1)
+        decorator = { field ->
+            Row(verticalAlignment = Alignment.Bottom) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .padding(start = 18.dp, top = 13.dp, bottom = 13.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (text.text.isEmpty()) {
+                        Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1)
+                    }
+                    field()
                 }
-                field()
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .springClick(
+                            enabled = enabled,
+                            pressed = 0.86f,
+                            onClickLabel = if (stickersOpen) "Keyboard" else "Stickers",
+                            surface = Modifier.clip(CircleShape),
+                            onClick = onStickers,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Crossfade(targetState = stickersOpen, animationSpec = tween(160), label = "stickers") { open ->
+                        Icon(
+                            painterResource(if (open) R.drawable.ic_keyboard else R.drawable.ic_sticker),
+                            contentDescription = if (open) "Keyboard" else "Stickers",
+                            tint = if (open) colors.primary else colors.onSurfaceVariant,
+                            modifier = Modifier.size(23.dp),
+                        )
+                    }
+                }
             }
         },
     )
+}
+
+/** A picture was pasted into the message box, or came from the keyboard: asks before it goes out. */
+@Composable
+private fun PastedPicture(uri: Uri, onDismiss: () -> Unit, onSend: () -> Unit) {
+    GlassDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Send this picture?") },
+        text = {
+            StickerThumb(
+                "pasted $uri",
+                uri,
+                "The picture to send",
+                Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+                side = 320.dp,
+            )
+        },
+        confirmButton = { HeroButton("Send", icon = R.drawable.ic_send, onClick = onSend) },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+private object YourStickers : StickerActions {
+    override fun like(sticker: Sticker, on: Boolean) = Graph.stickers.like(sticker, on)
+    override fun forgetUse(sticker: Sticker) = Graph.stickers.forgetUse(sticker)
+    override fun removeFromPack(pack: String, sticker: Sticker) = Graph.stickers.removeFromPack(pack, sticker)
 }
 
 /** Send when there's text, else record a voice note: one glowing button that changes its icon. */

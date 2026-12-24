@@ -62,26 +62,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.audiorouter.APP_NAME
 import com.audiorouter.Graph
 import com.audiorouter.R
 import com.audiorouter.chat.Contact
 import com.audiorouter.data.RoomView
+import com.audiorouter.live.Sharing
 import com.audiorouter.media.HelmetButton
 import com.audiorouter.ride.CrashSensitivity
 import com.audiorouter.ride.HelmetStart
@@ -93,6 +99,7 @@ import com.audiorouter.ride.RideService
 import com.audiorouter.ride.RideSettings
 import com.audiorouter.ride.RideState
 import com.audiorouter.ride.Sms
+import com.audiorouter.ride.track.RideText
 import com.audiorouter.rooms.RoomPhase
 import com.audiorouter.ui.design.ChoiceMark
 import com.audiorouter.ui.design.GlassDialog
@@ -114,7 +121,15 @@ import kotlinx.coroutines.launch
 
 /** Ride mode: start/stop, and what it does with calls, messages, crashes and arrivals. */
 @Composable
-fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: () -> Unit) {
+fun RideScreen(
+    vm: AppViewModel,
+    onOpenContact: (String) -> Unit,
+    onOpenRoom: () -> Unit,
+    /** Your ride on the 3D map. */
+    onOpenLive: () -> Unit,
+    onOpenRides: () -> Unit,
+    onOpenReport: (String) -> Unit,
+) {
     val context = LocalContext.current
     val ride by Graph.ride.state.collectAsStateWithLifecycle()
     val room by Graph.rooms.state.collectAsStateWithLifecycle()
@@ -122,6 +137,9 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
     val s by Graph.ride.settings.collectAsStateWithLifecycle()
     val summaries by vm.chats.collectAsStateWithLifecycle()
     val log by Graph.ride.logLines.collectAsStateWithLifecycle()
+    val sharing by Graph.live.sharing.collectAsStateWithLifecycle()
+    val rides by Graph.ride.history.rides.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { Graph.ride.loadHistory() }
     val contacts = summaries.orEmpty().map { it.contact }.filter { !it.removed }
     val scope = rememberCoroutineScope()
     val update: ((RideSettings) -> RideSettings) -> Unit = { Graph.ride.prefs.update(it) }
@@ -142,6 +160,11 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
             context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
     }
 
+    var dialog by rememberSaveable { mutableStateOf<String?>(null) }
+    // What has to wait until the location is allowed.
+    var afterLocation by rememberSaveable { mutableStateOf<String?>(null) }
+    val open: (String) -> Unit = { what -> if (what == MAP) onOpenLive() else dialog = what }
+
     var startAfterPermissions by remember { mutableStateOf(false) }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permissionsTick++
@@ -157,6 +180,10 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
             startAfterPermissions = false
             Graph.ride.start()?.let(context::toast)
         }
+        afterLocation?.let { what ->
+            afterLocation = null
+            if (Locator.hasPermission(context)) open(what) else context.toast("Without your location there's nothing to show. You can allow it in the phone's settings for this app.")
+        }
     }
     val startRide: () -> Unit = {
         val missing = ridePermissions().filter { !context.isGranted(it) }
@@ -168,14 +195,20 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
         }
     }
     val askLocation: () -> Unit = { permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
+    val withLocation: (String) -> Unit = { what ->
+        if (Locator.hasPermission(context)) {
+            open(what)
+        } else {
+            afterLocation = what
+            askLocation()
+        }
+    }
 
     // The "Start ride" shortcut on the app's icon.
     val rideStartAsked by vm.rideStart.collectAsStateWithLifecycle()
     LaunchedEffect(rideStartAsked) {
         if (rideStartAsked && vm.takeRideStart() && !Graph.ride.state.value.active) startRide()
     }
-
-    var dialog by rememberSaveable { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -189,6 +222,9 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
                 crashDetection = s.crashDetection,
                 onStart = startRide,
                 onStop = { Graph.ride.stop() },
+                sharing = sharing,
+                onMap = { withLocation(MAP) },
+                onShare = { withLocation("share") },
             )
         }
         if (!hasNotifications) {
@@ -201,7 +237,7 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
         if (!hasLocation && (s.crashDetection || s.arrivalAlerts)) {
             item {
                 InfoBanner(
-                    "Location is off for Audio Router",
+                    "Location is off for $APP_NAME",
                     "Help alerts can't say where you are, crash detection can't tell riding from walking, and arriving at a place can't be noticed.",
                 ) { BannerTextButton("Allow location", askLocation) }
             }
@@ -222,6 +258,48 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
                         }
                     }
                 }
+            }
+        }
+
+        // ------------------------------------------------------------ live and recorded
+        item {
+            SectionHeader("Your rides") {
+                if (!rides.isNullOrEmpty()) TextButton(onClick = onOpenRides) { Text("See all") }
+            }
+        }
+        rides?.firstOrNull()?.let { last ->
+            item { RideCard(last, onClick = { onOpenReport(last.id) }) }
+        }
+        item {
+            CardColumn {
+                val people = contacts.filter { it.uid in s.liveWith }
+                ToggleRow(
+                    icon = R.drawable.ic_visibility,
+                    title = "Share every ride live",
+                    subtitle = if (s.liveEveryRide && people.isNotEmpty()) {
+                        "From its start, with ${people.joinToString { it.name }}."
+                    } else {
+                        "The people you choose can follow each ride on the 3D map, from its start until it ends."
+                    },
+                    checked = s.liveEveryRide && people.isNotEmpty(),
+                    onChange = { v ->
+                        if (v) withLocation("every") else update { it.copy(liveEveryRide = false) }
+                    },
+                )
+                if (s.liveEveryRide && people.isNotEmpty()) {
+                    ActionRow(icon = R.drawable.ic_edit, title = "Change who can follow", subtitle = null, onClick = { dialog = "every" })
+                }
+                RowDivider(inset = 16.dp, end = 16.dp)
+                ToggleRow(
+                    icon = R.drawable.ic_route,
+                    title = "Record my rides",
+                    subtitle = "The way, the speeds and the stops, for a report when you arrive. Only on this phone.",
+                    checked = s.recordRides,
+                    onChange = { v ->
+                        update { it.copy(recordRides = v) }
+                        if (v && !hasLocation) askLocation() else if (ride.active) RideService.refresh(context)
+                    },
+                )
             }
         }
 
@@ -546,6 +624,19 @@ fun RideScreen(vm: AppViewModel, onOpenContact: (String) -> Unit, onOpenRoom: ()
     }
 
     when (dialog) {
+        "share" -> ShareLiveDialog(contacts, onDismiss = { dialog = null })
+        "every" -> PickPeopleDialog(
+            title = "Who can follow every ride?",
+            confirm = "Save",
+            contacts = contacts.filter { it.key != null },
+            initial = s.liveWith,
+            note = "They get a message when you start riding and can follow you on the 3D map until the ride ends.",
+            onConfirm = { uids, _ ->
+                dialog = null
+                update { it.copy(liveEveryRide = uids.isNotEmpty(), liveWith = uids) }
+            },
+            onDismiss = { dialog = null },
+        )
         "group" -> PickPeopleDialog(
             title = "Ride together",
             confirm = "Start",
@@ -635,7 +726,15 @@ private fun ridePermissions(): List<String> = buildList {
  * gradient and glows, keeps time, and lists what's looking after you.
  */
 @Composable
-internal fun RideHero(ride: RideState, crashDetection: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
+internal fun RideHero(
+    ride: RideState,
+    crashDetection: Boolean,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    sharing: Sharing? = null,
+    onMap: () -> Unit = {},
+    onShare: () -> Unit = {},
+) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(ride.active) {
         while (ride.active) {
@@ -705,7 +804,7 @@ internal fun RideHero(ride: RideState, crashDetection: Boolean, onStart: () -> U
                 label = "rideBody",
             ) { active ->
                 if (active) {
-                    RidingBody(ride, crashDetection, elapsed = now - ride.startedAt, accent = hero.first(), onStop = onStop)
+                    RidingBody(ride, crashDetection, elapsed = now - ride.startedAt, accent = hero.first(), sharing, onMap, onShare, onStop)
                 } else {
                     HeroButton("Start ride", onClick = onStart, modifier = Modifier.fillMaxWidth(), icon = R.drawable.ic_play)
                 }
@@ -716,16 +815,34 @@ internal fun RideHero(ride: RideState, crashDetection: Boolean, onStart: () -> U
 
 /** A ride under way: its clock, what's running, and the stop button. */
 @Composable
-private fun RidingBody(ride: RideState, crashDetection: Boolean, elapsed: Long, accent: Color, onStop: () -> Unit) {
-    val locale = LocalLocale.current.platformLocale
+private fun RidingBody(
+    ride: RideState,
+    crashDetection: Boolean,
+    elapsed: Long,
+    accent: Color,
+    sharing: Sharing?,
+    onMap: () -> Unit,
+    onShare: () -> Unit,
+    onStop: () -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Column {
-            Text("Riding for", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.8f))
-            Text(rideClock(elapsed), style = MaterialTheme.typography.displayMedium.tabular(), color = Color.White)
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Riding for", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.8f))
+                Text(rideClock(elapsed), style = MaterialTheme.typography.displayMedium.tabular(), color = Color.White, maxLines = 1)
+            }
+            // (An old position says nothing about now.)
+            val speed = ride.lastFix?.takeIf { ride.gpsOn && it.ageNowMs < 10_000 }?.speedMps
+            if (speed != null) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("km/h", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.8f))
+                    Text("${RideText.kmh(speed.toDouble())}", style = MaterialTheme.typography.displayMedium.tabular(), color = Color.White, maxLines = 1)
+                }
+            }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (ride.gpsOn && ride.distanceM >= 100) {
-                RideChip(R.drawable.ic_navigation, String.format(locale, "%.1f km", ride.distanceM / 1000))
+                RideChip(R.drawable.ic_navigation, RideText.distance(ride.distanceM))
             }
             if (ride.helmetConnected) RideChip(R.drawable.ic_headset, "Helmet connected")
             if (crashDetection) {
@@ -739,6 +856,20 @@ private fun RidingBody(ride: RideState, crashDetection: Boolean, elapsed: Long, 
                 )
             }
             if (!ride.micReady) RideChip(R.drawable.ic_warning, "Calls can't be answered by themselves until you open the app once")
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LitButton(R.drawable.ic_map, "3D map", onMap, Modifier.weight(1f))
+            val watching = sharing?.watching?.size ?: 0
+            LitButton(
+                if (sharing == null) R.drawable.ic_share else R.drawable.ic_visibility,
+                when {
+                    sharing == null -> "Share live"
+                    watching > 0 -> "$watching watching"
+                    else -> "Live for ${sharing.followers.size}"
+                },
+                onShare,
+                Modifier.weight(1f),
+            )
         }
         Row(
             Modifier
@@ -761,6 +892,29 @@ private fun RidingBody(ride: RideState, crashDetection: Boolean, elapsed: Long, 
     }
 }
 
+/** A see-through button on the lit card. */
+@Composable
+private fun LitButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .defaultMinSize(minHeight = 52.dp)
+            .springClick(
+                pressed = 0.95f,
+                surface = Modifier
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .border(1.dp, Color.White.copy(alpha = 0.30f), CircleShape),
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        Text(text, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** One thing ride mode is doing, on the lit card. */
 @Composable
 private fun RideChip(@DrawableRes icon: Int, text: String) {
@@ -778,6 +932,8 @@ private fun RideChip(@DrawableRes icon: Int, text: String) {
         Text(text, style = MaterialTheme.typography.labelMedium, color = Color.White)
     }
 }
+
+private const val MAP = "map"
 
 /** 12:34, or 1:02:03 past an hour. */
 private fun rideClock(ms: Long): String {
@@ -1010,7 +1166,7 @@ private fun PeopleDialog(
 }
 
 @Composable
-private fun TextDialog(
+internal fun TextDialog(
     title: String,
     initial: String,
     singleLine: Boolean,
@@ -1018,24 +1174,30 @@ private fun TextDialog(
     onDismiss: () -> Unit,
     hint: String? = null,
 ) {
-    var text by rememberSaveable { mutableStateOf(initial) }
+    // A name is replaced by typing a new one; a longer text is gone on with.
+    var field by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(initial, TextRange(if (singleLine) 0 else initial.length, initial.length)))
+    }
+    val text = field.text
+    val focus = remember { FocusRequester() }
     GlassDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it.take(600) },
+                    value = field,
+                    onValueChange = { if (it.text.length <= 600 || it.text.length < text.length) field = it },
                     singleLine = singleLine,
                     minLines = if (singleLine) 1 else 3,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     shape = MaterialTheme.shapes.medium,
                     colors = glassFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
                 if (hint != null) Footnote(hint)
             }
+            LaunchedEffect(Unit) { focus.requestFocus() }
         },
         confirmButton = {
             TextButton(

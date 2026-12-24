@@ -84,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import com.audiorouter.APP_NAME
 import com.audiorouter.R
 import com.audiorouter.audio.AudioEndpoint
 import com.audiorouter.audio.fx.SoundParams
@@ -330,8 +331,8 @@ private fun CallerInfo(state: CallState, ended: Boolean) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(painterResource(R.drawable.ic_stat_route), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
-            Text("Audio Router call", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            Icon(painterResource(R.drawable.ic_brand), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Text("$APP_NAME call", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
         val recorded = state.recording == RecordState.RECORDING || state.recording == RecordState.PEER_RECORDING
         val chips = listOf(recorded, state.peerMuted, state.peerRiding).count { it }

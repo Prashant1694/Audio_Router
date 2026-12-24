@@ -7,15 +7,21 @@ import com.audiorouter.call.CallManager
 import com.audiorouter.chat.Chats
 import com.audiorouter.data.Account
 import com.audiorouter.data.ServerApi
+import com.audiorouter.live.LiveRides
 import com.audiorouter.media.HelmetButton
 import com.audiorouter.media.Speaker
 import com.audiorouter.media.VoicePlayer
 import com.audiorouter.ride.RideManager
 import com.audiorouter.rooms.RoomManager
+import com.audiorouter.stickers.Stickers
+import com.audiorouter.world.OpenFreeMap
+import com.audiorouter.world.TileBytes
 import com.google.firebase.FirebaseApp
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import okhttp3.OkHttpClient
 
 /** App-wide singletons, created on first use. */
 object Graph {
@@ -45,11 +51,16 @@ object Graph {
     val server by lazy { ServerApi(token = { account.authToken() }, renew = { account.renew(it) }) }
     val calls by lazy { CallManager(app) }
     val chats by lazy { Chats(app) }
+    val stickers by lazy { Stickers(app) }
     /** Plays voice notes and spoken messages (main thread). */
     val player by lazy { VoicePlayer(app) }
     /** Says things in your earphones (text-to-speech), one at a time. */
     val speaker by lazy { Speaker(app) }
     val ride by lazy { RideManager(app) }
+    /** Rides shared live, yours and your friends'. */
+    val live by lazy { LiveRides(app) }
+    /** The map's pieces. Its requests say nothing about this app or who you are. */
+    internal val mapTiles: TileBytes by lazy { OpenFreeMap(File(app.cacheDir, "map"), OkHttpClient()) }
     val helmet by lazy { HelmetButton(app) }
     val rooms by lazy { RoomManager(app) }
 }

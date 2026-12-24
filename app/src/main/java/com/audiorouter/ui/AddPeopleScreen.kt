@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.audiorouter.APP_NAME
 import com.audiorouter.BuildConfig
 import com.audiorouter.Graph
 import com.audiorouter.R
@@ -175,7 +176,7 @@ fun AddPeopleScreen(vm: AppViewModel, initialCode: String?, onBack: () -> Unit, 
                                 HeroButton(
                                     "Share",
                                     onClick = {
-                                        val text = "Add me on Audio Router: $link (my code: ${FriendCode.format(current)})"
+                                        val text = "Add me on $APP_NAME: $link (my code: ${FriendCode.format(current)})"
                                         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
                                         context.startActivity(Intent.createChooser(send, "Share your code"))
                                     },

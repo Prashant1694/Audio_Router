@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.audiorouter.APP_NAME
 import com.audiorouter.audio.AudioEndpoint
 import com.audiorouter.audio.AudioEndpointCatalog
 import com.audiorouter.audio.RouteMethod
@@ -88,7 +89,7 @@ class LabViewModel(application: Application) : AndroidViewModel(application) {
     fun buildReport(): String {
         val s = status.value
         return buildString {
-            appendLine("Audio Router – routing test report")
+            appendLine("$APP_NAME – routing test report")
             appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("Method: ${(s.method ?: _selection.value.method).title}")
             appendLine("Mic   asked: ${s.requestedInput?.label ?: "-"} | actual: ${s.actualInput?.label ?: "-"}")

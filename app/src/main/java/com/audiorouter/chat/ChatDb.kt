@@ -22,6 +22,10 @@ enum class MsgType(val code: String) {
     /** "Reached home safely". */
     ARRIVED("arrived"),
     LOCATION("loc"),
+    /** A sticker: a small picture with a clear background, maybe moving. */
+    STICKER("sticker"),
+    /** A ride to follow live (see [com.audiorouter.live.LiveRides]). */
+    LIVE("live"),
     /** A call (missed, incoming, outgoing): local only, never sent. */
     CALL("call"),
     /** A note from the app itself, e.g. "Couldn't read a message". Local only. */
@@ -274,6 +278,18 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "chats.db", null, 1) 
         writableDatabase.execSQL("UPDATE contacts SET unread = 0 WHERE uid = ?", arrayOf(peer))
     }
 
+    /** The live rides in your chat with [peer], the newest first. */
+    fun liveMessages(peer: String): List<ChatMessage> =
+        readableDatabase.rawQuery("SELECT * FROM messages WHERE peer = ? AND type = 'live' ORDER BY sort_at DESC LIMIT 40", arrayOf(peer))
+            .use { c -> buildList { while (c.moveToNext()) add(c.toMessage()) } }
+
+    /** The rides that began after [since] and that you can still follow, the newest first. */
+    fun liveOffers(since: Long): List<ChatMessage> =
+        readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE type = 'live' AND outgoing = 0 AND sort_at > ? AND data LIKE '%\"lk\"%' ORDER BY sort_at DESC",
+            arrayOf(since.toString()),
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toMessage()) } }
+
     /** Incoming messages whose file still has to be downloaded (but videos: see [pendingVideos]). */
     fun pendingMedia(): List<ChatMessage> =
         readableDatabase.rawQuery("SELECT * FROM messages WHERE outgoing = 0 AND media IS NULL AND data LIKE '%\"blob\"%'", null)
@@ -307,6 +323,22 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "chats.db", null, 1) 
             "type = 'text' AND outgoing = 0 AND data LIKE '%\"parts\"%' AND data LIKE '%\"fk\"%' AND data LIKE '%\"dur\"%'",
             null,
         ) > 0
+    }
+
+    /** Messages of [type] that came while this phone's version couldn't show them, kept as a text meanwhile. */
+    fun keptAsText(type: MsgType): List<ChatMessage> =
+        readableDatabase.rawQuery("SELECT * FROM messages WHERE type = 'text' AND outgoing = 0 AND data LIKE ?", arrayOf("%\"t\":\"${type.code}\"%"))
+            .use { c -> buildList { while (c.moveToNext()) add(c.toMessage()) } }
+
+    /** What was [keptAsText] becomes what it is. */
+    fun adopt(id: String, type: MsgType, data: JSONObject, media: String?) {
+        val values = ContentValues().apply {
+            put("type", type.code)
+            putNull("body")
+            put("data", data.toString())
+            put("media", media)
+        }
+        writableDatabase.update("messages", values, "id = ?", arrayOf(id))
     }
 
     /** All media files the history still points at (to clean up leftovers). */

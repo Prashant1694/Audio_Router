@@ -5,7 +5,12 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// Must match the Android app registered in Firebase (see server/README.md).
+// The app's name, on the home screen and in all its texts: this is the only place to change it.
+// (The web page behind an invitation link has its own: APP_NAME in server/worker/src/index.js.)
+val appName = "Taillight"
+
+// Must match the Android app registered in Firebase (see server/README.md). It stays as it is even
+// if the name changes: with another one, phones would take an update for a different app.
 val appPackage = "com.audiorouter.com"
 
 // Firebase settings (used only for ringing) come from app/google-services.json, downloaded from
@@ -27,13 +32,15 @@ android {
         // Android 8.0+. Android 12+ uses the modern call-routing API, older versions the legacy one.
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.6.0"
+        versionCode = 8
+        versionName = "0.7.0"
 
         // Real phones only; leaves out the x86 emulator builds of WebRTC (~30 MB).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
 
         firebaseValues.forEach { (name, value) -> resValue("string", name, value) }
+        resValue("string", "app_name", appName)
+        buildConfigField("String", "APP_NAME", "\"$appName\"")
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
     }
 
@@ -107,6 +114,7 @@ dependencies {
     implementation(libs.androidx.media3.transformer)
     implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.container)
+    implementation(libs.earcut4j)
 
     testImplementation(libs.junit)
     testImplementation(libs.orgjson.tests)

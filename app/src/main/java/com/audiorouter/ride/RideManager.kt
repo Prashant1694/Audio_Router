@@ -3,12 +3,21 @@ package com.audiorouter.ride
 import android.app.Application
 import android.os.SystemClock
 import android.util.Log
+import com.audiorouter.APP_NAME
 import com.audiorouter.AudioRouterApp
 import com.audiorouter.Graph
 import com.audiorouter.chat.ChatMessage
+import com.audiorouter.chat.Chats
 import com.audiorouter.chat.Contact
 import com.audiorouter.chat.MsgType
+import com.audiorouter.ride.track.RideEvent
+import com.audiorouter.ride.track.RideHistory
+import com.audiorouter.ride.track.RideRecorder
+import com.audiorouter.ride.track.RideStore
+import com.audiorouter.ride.track.RideText
 import com.audiorouter.ui.CrashAlertActivity
+import com.audiorouter.ui.toast
+import com.audiorouter.world.PlaceNames
 import java.io.File
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -16,6 +25,7 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +36,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** How ride mode started. [eligible]: Android lets the app use the mic and location in the background then. */
@@ -139,6 +150,35 @@ class RideManager(private val app: Application) {
     private var lastGoodFix: Locator.Fix? = null
     private var distanceAnchor: Locator.Fix? = null
 
+    /** Your recorded rides (on this phone only). */
+    val store by lazy { RideStore(app) }
+
+    /** Keeps the way you ride, for the report and for the people who follow you live. */
+    val recorder by lazy { RideRecorder(store, scope) }
+
+    /** Your finished rides and their reports. */
+    val history by lazy { RideHistory(store, scope, PlaceNames(Graph.mapTiles)) { prefs.current.places } }
+
+    /** Loads [history]. */
+    fun loadHistory() {
+        scope.launch { history.refresh() }
+    }
+
+    private val _lineWanted = MutableStateFlow(false)
+    /** The ride is shared live: its line is recorded even if your rides aren't kept otherwise. */
+    internal val lineWanted: StateFlow<Boolean> = _lineWanted.asStateFlow()
+
+    internal fun wantLine(on: Boolean) {
+        _lineWanted.value = on
+    }
+
+    /** The line is only recorded for the people who follow: forgotten afterwards. */
+    private var passing = false
+
+    private val _report = MutableStateFlow<String?>(null)
+    /** The id of a ride that just ended, until its report has been opened. */
+    val report: StateFlow<String?> = _report.asStateFlow()
+
     /** The running sensors (set by [RideService]), to reset the crash detector after "I'm OK". */
     internal var sensors: RideSensors? = null
 
@@ -171,13 +211,14 @@ class RideManager(private val app: Application) {
         helmetGone = null
         prefs.setActive(null)
         _state.value = RideState()
-        Graph.speaker.say(listOfNotNull(why, "Ride mode off.").joinToString(" "))
         val settings = prefs.current
         val fix = lastGoodFix
         wrappingUp = true
         scope.launch {
             try {
+                finishRecording(why)
                 withTimeoutOrNull(WRAP_UP_MS) {
+                    launch { Graph.live.finish() }
                     if (settings.arrivalAlerts && settings.places.isNotEmpty() && ride.locationReady) {
                         val last = fix?.takeIf { it.ageNowMs < 90_000 }
                             ?: Locator.current(app, timeoutMs = 10_000, maxAgeMs = 60_000)
@@ -190,6 +231,63 @@ class RideManager(private val app: Application) {
                 maybeStopService()
             }
         }
+    }
+
+    /** Closes the recorded ride, says how far it went and offers its report. */
+    private suspend fun finishRecording(why: String?) {
+        val ride = try {
+            endLine()?.let { id -> withContext(Dispatchers.IO) { store.ride(id) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("The ride's report couldn't be made: ${e.message}")
+            null
+        }
+        val summary = ride?.summary
+        Graph.speaker.say(listOfNotNull(why, "Ride mode off.", summary?.let(RideText::spoken)).joinToString(" "))
+        if (ride == null || summary == null) return
+        log("Ride report ready: ${RideText.distance(summary.distanceM)} in ${RideText.duration(summary.totalMs)}")
+        history.refresh()
+        _report.value = ride.id
+        if ((app as? AudioRouterApp)?.inForeground != true) RideNotifications.showReport(app, ride)
+    }
+
+    /** Ends the recording. The ride's id, or null if it was too short or isn't kept. */
+    private suspend fun endLine(): String? {
+        val forget = passing
+        val id = recorder.end() ?: return null
+        if (!forget) return id
+        withContext(Dispatchers.IO) { store.delete(id) }
+        return null
+    }
+
+    /** The report of the last ride has been opened (or isn't wanted). */
+    fun consumeReport() {
+        _report.value = null
+        RideNotifications.cancelReport(app)
+    }
+
+    /** Whether the ride is being recorded now (from [RideService]). */
+    internal fun onRecording(on: Boolean) {
+        val ride = _state.value
+        if (!ride.active) return
+        val keep = prefs.current.recordRides
+        if (on) {
+            if (keep) passing = false else if (recorder.current.value == null) passing = true
+            recorder.begin(ride.startedAt, resume = ride.startedBy == StartedBy.RESTART)
+            recorder.current.value?.let(Graph.live::onRecording)
+        } else if (!keep && !lineWanted.value && recorder.current.value != null) {
+            scope.launch { endLine() } // turned off on the way: what's there is kept
+        }
+    }
+
+    /** Forgets every recorded ride (signing out). */
+    suspend fun wipe() {
+        Graph.live.wipe()
+        recorder.drop()
+        stop()
+        withContext(Dispatchers.IO) { store.wipe() }
+        history.refresh()
     }
 
     /** The ride service is in the foreground (from [RideService]); [micReady]/[locationReady]: what Android allows it. */
@@ -209,6 +307,7 @@ class RideManager(private val app: Application) {
         places.clear()
         lastGoodFix = null
         distanceAnchor = null
+        wantLine(prefs.current.liveEveryRide && prefs.current.liveWith.isNotEmpty())
         _state.value = RideState(
             active = true,
             startedAt = since,
@@ -222,7 +321,14 @@ class RideManager(private val app: Application) {
             launch { Graph.chats.incoming.collect { onMessage(it) } }
             launch { Graph.chats.downloaded.collect { onDownloaded(it) } }
             launch { keepStatus() }
+            launch {
+                while (true) {
+                    prefs.aliveAt = System.currentTimeMillis()
+                    delay(ALIVE_MS)
+                }
+            }
         }
+        scope.launch { recorder.repair(except = since) }
         if (by != StartedBy.RESTART) Graph.speaker.say(if (prefs.current.crashDetection) "Ride mode on. Crash detection is on." else "Ride mode on.")
         if (Graph.serverReady && Graph.account.isSignedIn) Graph.chats.start()
     }
@@ -242,6 +348,37 @@ class RideManager(private val app: Application) {
     internal fun canResume(): Boolean {
         val since = prefs.activeSince ?: return false
         return System.currentTimeMillis() - since < MAX_RIDE_MS
+    }
+
+    /** A ride is on, or was cut off so recently that it's likely still going on. */
+    internal fun mayGoOn(): Boolean =
+        _state.value.active || (canResume() && System.currentTimeMillis() - prefs.aliveAt < GOES_ON_MS)
+
+    /**
+     * The app is opened. If it was closed in the middle of a ride and Android didn't bring it
+     * back (an empty battery, an update), the ride goes on now. After a longer time it's over,
+     * and gets its report.
+     */
+    internal fun pickUp() {
+        if (_state.value.active || wrappingUp || prefs.activeSince == null) return
+        val now = System.currentTimeMillis()
+        // (Not again and again, in case it was the ride itself that made the app stop.)
+        if (mayGoOn() && now - prefs.pickedUpAt > PICK_UP_GAP_MS) {
+            prefs.pickedUpAt = now
+            if (RideService.start(app, StartedBy.RESTART)) {
+                RideService.refresh(app) // with the app open, Android allows it the mic and location
+                log("Going on with the ride that was cut off")
+                app.toast("Your ride goes on: ride mode is on again.")
+                return
+            }
+        }
+        prefs.setActive(null)
+        scope.launch {
+            recorder.repair(except = null)
+            history.refresh()
+            Graph.live.tidy()
+            if (prefs.current.shareRiding && Graph.serverReady && Graph.account.isSignedIn) runCatching { Graph.account.setStatus(false) }
+        }
     }
 
     /** Stops the service once nothing needs it: no ride, no alert counting down or being sent, no wrap-up. */
@@ -322,6 +459,7 @@ class RideManager(private val app: Application) {
             announce(m, name, s)
             if (s.autoReply && m.type in AUTO_REPLY_TO && repliedTo.add(m.peer)) {
                 Graph.chats.sendAuto(m.peer, s.autoReplyText)
+                recorder.note(RideEvent.Kind.REPLY, name)
                 log("Auto-replied to $name")
             }
         }
@@ -329,6 +467,7 @@ class RideManager(private val app: Application) {
 
     private fun announce(m: ChatMessage, name: String, s: RideSettings) {
         val speaker = Graph.speaker
+        if (s.readMessages && m.type !in Chats.LOCAL_TYPES) recorder.note(RideEvent.Kind.MESSAGE, name)
         when (m.type) {
             MsgType.SOS -> speaker.say("Emergency alert from $name. ${clip(m.text)} Check your phone.", urgent = true)
             MsgType.CALL, MsgType.SYSTEM -> Unit
@@ -354,6 +493,8 @@ class RideManager(private val app: Application) {
                 offerReply(m.peer, name, s)
             }
             MsgType.LOCATION -> if (s.readMessages) speaker.say("$name shared their location.")
+            MsgType.STICKER -> if (s.readMessages) speaker.say("$name sent a sticker.")
+            MsgType.LIVE -> if (s.readMessages) speaker.say("$name is riding, and lets you follow live.")
             MsgType.ARRIVED -> if (s.readMessages) speaker.say("$name: ${clip(m.text ?: "Arrived safely.")}")
             MsgType.AUTO -> if (s.readMessages) speaker.say("Auto-reply from $name: ${clip(m.text)}")
         }
@@ -418,6 +559,11 @@ class RideManager(private val app: Application) {
             s.announceCallers -> RidePlan.RingAndSay("Call from $name.")
             else -> RidePlan.Ring
         }
+    }
+
+    /** A call you had with [name] ended after [durationMs] (from the call manager). */
+    fun onCallEnded(name: String, durationMs: Long) {
+        if (_state.value.active) recorder.note(RideEvent.Kind.CALL, "$name, ${RideText.duration(durationMs)}")
     }
 
     // ---------------------------------------------------------------- help alerts
@@ -593,6 +739,7 @@ class RideManager(private val app: Application) {
                 sentAt = SystemClock.elapsedRealtime(),
                 problem = noOneProblem(contacts, s) ?: if (contacts.isEmpty()) "Nothing has gone out by itself: send your text from your messaging app." else null,
             )
+            recorder.note(RideEvent.Kind.HELP, contacts.joinToString(", ") { it.name }.ifEmpty { null })
             log("Help alert sent to ${contacts.size} contacts" + (if (numbers.isNotEmpty()) ", a text ready for ${numbers.size} numbers" else "") + if (fix == null) " (no location)" else "")
             val told = names(result.sentTo)
             Graph.speaker.say(
@@ -626,7 +773,7 @@ class RideManager(private val app: Application) {
         } else {
             " Location unknown."
         }
-        return "Help alert from Audio Router: $text$where Please call them."
+        return "Help alert from $APP_NAME: $text$where Please call them."
     }
 
     /** The last GPS fix if it's recent, else a new one (null if location isn't allowed or found). */
@@ -641,6 +788,8 @@ class RideManager(private val app: Application) {
     internal fun onFix(fix: Locator.Fix) {
         val ride = _state.value
         if (!ride.active) return
+        recorder.onFix(fix)
+        val recorded = recorder.current.value?.line?.totals?.value
         val good = (fix.accuracyM ?: 999f) <= GOOD_ACCURACY_M
         var distance = ride.distanceM
         if (good) {
@@ -656,7 +805,7 @@ class RideManager(private val app: Application) {
             }
             lastGoodFix = fix
         }
-        _state.value = ride.copy(lastFix = fix, distanceM = distance)
+        _state.value = ride.copy(lastFix = fix, distanceM = recorded?.distanceM ?: distance)
         if (good) checkArrival(fix, prefs.current, final = false)
     }
 
@@ -687,6 +836,7 @@ class RideManager(private val app: Application) {
     }
 
     private fun tellArrival(place: Place) {
+        recorder.note(RideEvent.Kind.ARRIVED, place.name)
         scope.launch {
             val people = runCatching { Graph.chats.contactsNow() }.getOrDefault(emptyList()).filter { it.arrival && !it.removed }
             log("Reached ${place.name}: telling ${people.size}")
@@ -722,6 +872,10 @@ class RideManager(private val app: Application) {
         const val HELMET_GRACE_MS = 90_000L
         const val WRAP_UP_MS = 20_000L
         const val MAX_RIDE_MS = 12 * 60 * 60_000L
+        const val ALIVE_MS = 60_000L
+        /** A ride cut off longer ago than this is over. */
+        const val GOES_ON_MS = 30 * 60_000L
+        const val PICK_UP_GAP_MS = 2 * 60_000L
         const val MANUAL_COUNTDOWN_S = 5
         const val TEST_COUNTDOWN_S = 10
         const val ALERT_ANSWER_MS = 2 * 60 * 60_000L
@@ -734,6 +888,6 @@ class RideManager(private val app: Application) {
         const val ARRIVED_MAX_MPS = 4f
         const val OK_TEXT = "I'm OK now. Sorry for the alarm."
         val SPOKEN_SECONDS = setOf(20, 10, 5)
-        val AUTO_REPLY_TO = setOf(MsgType.TEXT, MsgType.VOICE, MsgType.PHOTO, MsgType.VIDEO, MsgType.LOCATION)
+        val AUTO_REPLY_TO = setOf(MsgType.TEXT, MsgType.VOICE, MsgType.PHOTO, MsgType.VIDEO, MsgType.STICKER, MsgType.LOCATION)
     }
 }

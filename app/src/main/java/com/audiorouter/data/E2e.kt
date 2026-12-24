@@ -155,6 +155,23 @@ object E2e {
     fun openPart(fileKey: String, sealed: ByteArray, index: Int, count: Int): ByteArray =
         openBytes(fileKey, sealed, partAad(index, count))
 
+    // ---------------------------------------------------------------- live rides
+
+    /**
+     * Something short that's sent over and over with one key ([newFileKey]). [context] says what
+     * it is and where it belongs, so it can't be passed off as something else.
+     */
+    fun sealLive(key: String, plain: ByteArray, context: String): String = b64(sealBytes(key, plain, liveAad(context)))
+
+    fun openLive(key: String, sealed: String, context: String): ByteArray {
+        val bytes = try {
+            unb64(sealed)
+        } catch (_: IllegalArgumentException) {
+            throw OpenError("bad encoding")
+        }
+        return openBytes(key, bytes, liveAad(context))
+    }
+
     private fun sealBytes(fileKey: String, plain: ByteArray, context: ByteArray): ByteArray {
         val iv = ByteArray(IV_BYTES).also(random::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -182,6 +199,8 @@ object E2e {
     private val FILE_AAD = "audio-router file v1".toByteArray()
 
     private fun partAad(index: Int, count: Int): ByteArray = "audio-router file v1 part $index of $count".toByteArray()
+
+    private fun liveAad(context: String): ByteArray = "audio-router live v1 $context".toByteArray()
 
     private fun pairKey(mine: PrivateKey, theirs: PublicKey, info: String): ByteArray {
         val agreement = KeyAgreement.getInstance("ECDH")

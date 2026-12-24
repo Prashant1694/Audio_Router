@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.audiorouter.APP_NAME
 import com.audiorouter.Graph
 import com.audiorouter.call.CallPhase
 import com.audiorouter.ui.theme.AudioRouterTheme
@@ -36,7 +37,7 @@ class CallActivity : ComponentActivity() {
     // FragmentActivity. This is a plain ComponentActivity.
     @SuppressLint("InvalidFragmentVersionForActivityResult")
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) Graph.calls.accept() else toast("Audio Router needs the microphone to answer calls.")
+        if (granted) Graph.calls.accept() else toast("$APP_NAME needs the microphone to answer calls.")
     }
 
     private val actions = CallActions(

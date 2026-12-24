@@ -16,6 +16,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.audiorouter.Graph
 import com.audiorouter.R
+import com.audiorouter.ride.track.RideRecord
+import com.audiorouter.ride.track.RideText
 import com.audiorouter.ui.CrashAlertActivity
 import com.audiorouter.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -29,10 +31,12 @@ object RideNotifications {
     const val CHANNEL_ASK = "ride_start"
     const val CHANNEL_ALERT = "help_countdown"
     const val CHANNEL_ALERT_STATUS = "help_status"
+    const val CHANNEL_REPORT = "ride_report"
     const val RIDE_ID = 30
     private const val ASK_ID = 31
     private const val ALERT_ID = 32
     private const val ALERT_DONE_ID = 33
+    private const val REPORT_ID = 34
     private const val ASK_TIMEOUT_MS = 20 * 60_000L
     private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
@@ -64,7 +68,11 @@ object RideNotifications {
             setSound(null, null)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
-        context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(ride, ask, alert, status))
+        val report = NotificationChannel(CHANNEL_REPORT, "Ride reports", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "When a ride has ended and its report is ready"
+            setShowBadge(false)
+        }
+        context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(ride, ask, alert, status, report))
     }
 
     fun ongoing(context: Context, ride: RideState, s: RideSettings): Notification {
@@ -72,12 +80,17 @@ object RideNotifications {
         val help = PendingIntent.getActivity(context, 31, CrashAlertActivity.helpIntent(context), FLAGS)
         val stop = PendingIntent.getBroadcast(context, 32, RideActionReceiver.intent(context, RideActionReceiver.ACTION_STOP), FLAGS)
         val needsTap = ride.active && (!ride.micReady || (!ride.locationReady && Locator.hasPermission(context)))
+        val live = Graph.live.sharing.value?.takeIf { it.followers.isNotEmpty() }
         val text = when {
             !ride.active -> "Starting…"
             needsTap -> "Tap here once so calls can be answered hands-free and alerts know where you are"
             s.crashDetection && ride.crashWatch -> if (ride.gpsOn) "Crash detection on" else "Crash detection on, without GPS"
             s.readMessages -> "Messages are read aloud"
             else -> "Riding"
+        } + if (live == null || !ride.active) "" else {
+            val watching = live.watching.map { it.name }
+            ". Shown live to ${live.followers.joinToString { it.name }}" +
+                if (watching.isEmpty()) "" else " (watching now: ${watching.joinToString()})"
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_RIDE)
             .setSmallIcon(R.drawable.ic_stat_ride)
@@ -121,6 +134,29 @@ object RideNotifications {
     }
 
     fun cancelAsk(context: Context) = NotificationManagerCompat.from(context).cancel(ASK_ID)
+
+    /** A ride ended while the app wasn't open: its report. */
+    @SuppressLint("MissingPermission") // checked via areNotificationsEnabled()
+    fun showReport(context: Context, ride: RideRecord) {
+        val manager = NotificationManagerCompat.from(context)
+        val s = ride.summary ?: return
+        if (!manager.areNotificationsEnabled()) return
+        val open = PendingIntent.getActivity(context, 43, MainActivity.reportIntent(context, ride.id), FLAGS)
+        val text = "${RideText.distance(s.distanceM)} in ${RideText.duration(s.totalMs)}, " +
+            "top speed ${RideText.speed(s.topMps)}"
+        val notification = NotificationCompat.Builder(context, CHANNEL_REPORT)
+            .setSmallIcon(R.drawable.ic_stat_ride)
+            .setContentTitle("Your ride report is ready")
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .addAction(R.drawable.ic_ride, "See the report", open)
+            .build()
+        manager.notify(REPORT_ID, notification)
+    }
+
+    fun cancelReport(context: Context) = NotificationManagerCompat.from(context).cancel(REPORT_ID)
 
     /** The help alert: an insistent alarm with a full-screen countdown, then (quietly) who it went to. */
     @SuppressLint("MissingPermission") // checked via areNotificationsEnabled()

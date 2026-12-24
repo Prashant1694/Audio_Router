@@ -461,7 +461,7 @@ class DesignGalleryTest {
                     phase = HelpAlert.Phase.SENT,
                     sentTo = sentTo,
                     smsTo = listOf("+91 98765 43210"),
-                    smsText = "Help alert from Audio Router: you may have crashed.",
+                    smsText = "Help alert from Taillight: you may have crashed.",
                     withLocation = true,
                     problem = if (sentTo.isEmpty()) "Nothing has gone out by itself." else null,
                 ),
@@ -606,7 +606,7 @@ class DesignGalleryTest {
     }
 }
 
-private object Samples {
+internal object Samples {
     private val now = System.currentTimeMillis()
 
     fun contact(uid: String, name: String, unread: Int = 0, riding: Boolean = false, favourite: Boolean = false) = Contact(

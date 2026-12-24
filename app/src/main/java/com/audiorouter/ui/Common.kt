@@ -1,14 +1,17 @@
 package com.audiorouter.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -70,6 +74,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.audiorouter.R
 import com.audiorouter.audio.AudioEndpoint
 import com.audiorouter.audio.DeviceKind
@@ -126,14 +131,14 @@ fun Modifier.aboveKeyboard(): Modifier {
 
 /** A round badge with the first letter of a name, in that person's own two-tone colour. */
 @Composable
-fun Avatar(name: String, modifier: Modifier = Modifier, size: Dp = 40.dp) {
+fun Avatar(name: String, modifier: Modifier = Modifier, size: Dp = 40.dp, color: Color? = null) {
     val trimmed = name.trim()
     val letter = if (trimmed.isEmpty()) "?" else trimmed.substring(0, trimmed.offsetByCodePoints(0, 1)).uppercase()
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(avatarBrush(name))
+            .background(color?.let { Brush.linearGradient(listOf(lerp(it, Color.White, 0.14f), lerp(it, Color.Black, 0.10f))) } ?: avatarBrush(name))
             // A soft light from the top-left: reads as a lit sphere rather than a flat disc.
             .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.28f), Color.Transparent, Color.Black.copy(alpha = 0.08f)))),
         contentAlignment = Alignment.Center,
@@ -173,28 +178,26 @@ fun IconBubble(
     }
 }
 
-/** The app's mark: the split arrow (one mic, another output) on the palette's gradient, glowing. */
+/** The app's icon as on the home screen, glowing. */
 @Composable
 fun BrandMark(modifier: Modifier = Modifier, size: Dp = 56.dp) {
     val shape = RoundedCornerShape(size * 0.32f)
-    val glow = MaterialTheme.colorScheme.heroColors().first()
     Box(
         modifier
             .size(size)
-            .dropShadow(shape, Shadow(radius = size * 0.35f, color = glow, offset = DpOffset(0.dp, size * 0.1f), alpha = 0.4f))
+            .dropShadow(shape, Shadow(radius = size * 0.35f, color = BrandGlow, offset = DpOffset(0.dp, size * 0.1f), alpha = 0.4f))
             .clip(shape)
-            .background(heroBrush())
             .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.Transparent)), shape),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painterResource(R.drawable.ic_stat_route),
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(size * 0.55f),
-        )
+        // Launchers show the middle 72 of an icon's 108 units.
+        for (layer in intArrayOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground)) {
+            Image(painterResource(layer), contentDescription = null, modifier = Modifier.requiredSize(size * 1.5f))
+        }
     }
 }
+
+private val BrandGlow = Color(0xFF6A2F8F)
 
 /** The big title at the top of a tab. */
 @Composable
@@ -712,3 +715,12 @@ fun Context.copyText(label: String, text: String) {
 }
 
 fun Context.toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+/** Opens a web page in the browser. */
+fun Context.openWeb(url: String) {
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+    } catch (_: ActivityNotFoundException) {
+        toast("No app here can open web pages.")
+    }
+}

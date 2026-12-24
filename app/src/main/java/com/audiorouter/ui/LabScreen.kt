@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.audiorouter.APP_NAME
 import com.audiorouter.R
 import com.audiorouter.audio.AudioEndpoint
 import com.audiorouter.audio.RouteMethod
@@ -381,7 +382,7 @@ private fun Context.hasPermission(permission: String): Boolean =
 
 private fun Context.copyToClipboard(text: String) {
     getSystemService(ClipboardManager::class.java)
-        .setPrimaryClip(ClipData.newPlainText("Audio Router report", text))
+        .setPrimaryClip(ClipData.newPlainText("$APP_NAME report", text))
     // Android 13+ shows its own "copied" confirmation.
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         Toast.makeText(this, "Report copied", Toast.LENGTH_SHORT).show()

@@ -13,7 +13,7 @@ class FriendCodeTest {
         assertEquals("ABCD2345", FriendCode.normalize("https://audio-router.example.workers.dev/add/ABCD2345"))
         assertEquals("ABCD2345", FriendCode.normalize("https://x.dev/add/abcd-2345/?from=share#top"))
         assertEquals("ABCD2345", FriendCode.normalize("audiorouter://add/ABCD2345"))
-        assertEquals("ABCD2345", FriendCode.normalize("Add me on Audio Router: https://x.dev/add/ABCD2345"))
+        assertEquals("ABCD2345", FriendCode.normalize("Add me on Taillight: https://x.dev/add/ABCD2345"))
     }
 
     @Test

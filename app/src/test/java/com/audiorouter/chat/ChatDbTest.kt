@@ -113,4 +113,21 @@ class ChatDbTest {
         assertEquals(MsgType.PHOTO, db.message("photo")!!.type)
         assertFalse("only once", db.adoptVideos())
     }
+
+    @Test
+    fun aStickerFromBeforeTheUpdateBecomesOne() {
+        // How a version without stickers kept one: as a text, with everything it came with.
+        val data = JSONObject().put("t", "sticker").put("w", 512).put("h", 512).put("hash", "ab")
+        db.insertMessage(message("s1", MsgType.TEXT, text = "(A sticker.)", data = data, media = "/chat/s1.bin"))
+        db.insertMessage(message("m1", MsgType.TEXT, text = "Look at \"t\":\"sticker\""))
+        db.insertMessage(message("mine", MsgType.TEXT, outgoing = true, text = "Hi", data = data))
+        assertEquals(listOf("s1"), db.keptAsText(MsgType.STICKER).map { it.id })
+        db.adopt("s1", MsgType.STICKER, data.apply { remove("t") }, "/stickers/ab.webp")
+        val m = db.message("s1")!!
+        assertEquals(MsgType.STICKER, m.type)
+        assertNull(m.text)
+        assertEquals("/stickers/ab.webp", m.media)
+        assertTrue(db.keptAsText(MsgType.STICKER).isEmpty())
+        assertTrue("its file is in use", "/stickers/ab.webp" in db.mediaFiles())
+    }
 }

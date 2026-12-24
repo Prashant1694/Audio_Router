@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Files the app may hand to other apps when you share them: only call recordings. -->
+<!-- Files the app may hand to other apps when you share them: call recordings, and a ride's picture or GPX file. -->
 <paths>
     <files-path
         name="recordings"
         path="recordings/" />
+    <cache-path
+        name="shared"
+        path="shared/" />
 </paths>

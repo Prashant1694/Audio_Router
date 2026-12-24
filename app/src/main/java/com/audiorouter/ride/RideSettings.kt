@@ -76,6 +76,12 @@ data class RideSettings(
     /** Tell your arrival contacts when a ride ends at a saved place. */
     val arrivalAlerts: Boolean = true,
     val places: List<Place> = emptyList(),
+    /** Keep the way you rode, for the ride's report (on this phone only). */
+    val recordRides: Boolean = true,
+    /** Every ride is shown live to [liveWith], from its start. */
+    val liveEveryRide: Boolean = false,
+    /** The people you last shared a ride with (uids). */
+    val liveWith: List<String> = emptyList(),
 ) {
     fun clamped() = copy(
         autoAnswerDelaySec = autoAnswerDelaySec.coerceIn(0, 15),
@@ -83,6 +89,7 @@ data class RideSettings(
         autoReplyText = autoReplyText.trim().take(300).ifEmpty { DEFAULT_REPLY },
         sosNumbers = sosNumbers.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(5),
         places = places.take(20),
+        liveWith = liveWith.distinct().take(20),
     )
 
     companion object {
@@ -109,7 +116,20 @@ class RidePrefs(context: Context) {
     val activeSince: Long?
         get() = prefs.getLong(KEY_ACTIVE, 0L).takeIf { it > 0 }
 
-    fun setActive(since: Long?) = prefs.edit { if (since == null) remove(KEY_ACTIVE) else putLong(KEY_ACTIVE, since) }
+    fun setActive(since: Long?) = prefs.edit {
+        if (since == null) remove(KEY_ACTIVE) else putLong(KEY_ACTIVE, since)
+        remove(KEY_ALIVE)
+    }
+
+    /** The last moment the ride in progress was seen going on (0: never). */
+    var aliveAt: Long
+        get() = prefs.getLong(KEY_ALIVE, 0L)
+        set(value) = prefs.edit { putLong(KEY_ALIVE, value) }
+
+    /** When a ride that was cut off was last carried on with. */
+    var pickedUpAt: Long
+        get() = prefs.getLong(KEY_PICKED_UP, 0L)
+        set(value) = prefs.edit { putLong(KEY_PICKED_UP, value) }
 
     private fun load(): RideSettings {
         val text = prefs.getString(KEY, null) ?: return RideSettings()
@@ -138,6 +158,9 @@ class RidePrefs(context: Context) {
         .put("sosSms", s.sosSms)
         .put("sosNumbers", JSONArray(s.sosNumbers))
         .put("arrivalAlerts", s.arrivalAlerts)
+        .put("recordRides", s.recordRides)
+        .put("liveEveryRide", s.liveEveryRide)
+        .put("liveWith", JSONArray(s.liveWith))
         .put(
             "places",
             JSONArray(s.places.map { JSONObject().put("name", it.name).put("lat", it.lat).put("lng", it.lng).put("r", it.radiusM) }),
@@ -174,6 +197,9 @@ class RidePrefs(context: Context) {
                     Place(p.optString("name", "Place"), p.optDouble("lat"), p.optDouble("lng"), p.optInt("r", 250))
                 }
             } ?: emptyList(),
+            recordRides = j.optBoolean("recordRides", d.recordRides),
+            liveEveryRide = j.optBoolean("liveEveryRide", d.liveEveryRide),
+            liveWith = j.optJSONArray("liveWith")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(),
         )
     }
 
@@ -183,5 +209,7 @@ class RidePrefs(context: Context) {
     private companion object {
         const val KEY = "settings"
         const val KEY_ACTIVE = "activeSince"
+        const val KEY_ALIVE = "aliveAt"
+        const val KEY_PICKED_UP = "pickedUpAt"
     }
 }

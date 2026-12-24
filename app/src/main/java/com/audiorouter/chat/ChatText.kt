@@ -1,5 +1,8 @@
 package com.audiorouter.chat
 
+import com.audiorouter.stickers.OwnStickers
+import com.audiorouter.stickers.Sticker
+
 /** How a message reads in one line: chat list, notifications, spoken aloud. */
 object ChatText {
     fun preview(m: ChatMessage): String = when (m.type) {
@@ -11,6 +14,12 @@ object ChatText {
         MsgType.SOS -> "🆘 ${m.text ?: "Needs help"}"
         MsgType.ARRIVED -> "✅ ${m.text ?: "Arrived safely"}"
         MsgType.LOCATION -> "📍 Location"
+        MsgType.STICKER -> sticker(m)
+        MsgType.LIVE -> when {
+            m.data.optBoolean("over") -> "🏍 Live ride ended"
+            m.outgoing -> "🏍 Sharing your ride live"
+            else -> "🏍 Riding: follow live"
+        }
         MsgType.CALL -> call(m)
         MsgType.SYSTEM -> m.text.orEmpty()
     }
@@ -24,7 +33,24 @@ object ChatText {
         MsgType.SOS -> "an emergency alert. ${m.text.orEmpty()}"
         MsgType.ARRIVED -> m.text ?: "arrived safely"
         MsgType.LOCATION -> "their location"
+        MsgType.STICKER -> stickerWords(m)?.let { "a sticker: $it" } ?: if (m.data.optBoolean("gif")) "a GIF" else "a sticker"
+        MsgType.LIVE -> "a ride to follow live"
         MsgType.CALL -> call(m)
+    }
+
+    /** "🏍 On my way" for one of the app's own stickers, else "😂 Sticker" (or "GIF"). */
+    private fun sticker(m: ChatMessage): String {
+        val what = stickerWords(m) ?: if (m.data.optBoolean("gif")) "GIF" else "Sticker"
+        return listOfNotNull(m.data.optString("emoji").ifEmpty { null }?.take(16), what).joinToString(" ")
+    }
+
+    /** What one of the app's own stickers says. */
+    fun stickerWords(m: ChatMessage): String? = m.data.optString("own").ifEmpty { null }?.let(OwnStickers::words)
+
+    /** Shown for [s] by versions of the app that don't know stickers. */
+    fun stickerForOldVersions(s: Sticker): String {
+        val words = s.own?.let(OwnStickers::words)
+        return listOfNotNull(s.emoji, words ?: "(A ${if (s.gif) "GIF" else "sticker"}. Update the app to see it.)").joinToString(" ")
     }
 
     fun call(m: ChatMessage): String {
@@ -54,9 +80,9 @@ object ChatText {
 
     /** Why an outgoing message wasn't sent, from its error code. */
     fun failure(code: String?): String = when (code) {
-        "no_key" -> "Not sent: their app is too old for messages. They need to update Audio Router."
+        "no_key" -> "Not sent: their app is too old for messages. They need to update it."
         "not_contact", "unknown_user" -> "Not sent: you're no longer contacts."
-        "inbox_full" -> "Not sent: too much is waiting for their phone. They need to open Audio Router and get it first."
+        "inbox_full" -> "Not sent: too much is waiting for their phone. They need to open the app and get it first."
         "too_large" -> "Not sent: the file is too big."
         "file_missing" -> "Not sent: the file is gone from this phone."
         "video_failed" -> "Not sent: this phone couldn't convert the video. Tap to try again."

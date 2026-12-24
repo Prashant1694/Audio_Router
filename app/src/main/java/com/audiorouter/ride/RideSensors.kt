@@ -9,6 +9,8 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.altitude.AltitudeConverter
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -19,7 +21,8 @@ import kotlin.math.abs
 
 /**
  * The ride's sensors, on their own thread: the accelerometer (50 Hz) into the [CrashDetector],
- * and GPS (every second with crash detection, else every 10 s, for arriving at saved places).
+ * GPS (every second while the ride is recorded or with crash detection, else every 10 s, for
+ * arriving at saved places), and the air pressure (the hills on the ride's report).
  * Calls back on the main thread. Needs a partial wake lock for the accelerometer with the
  * screen off (the service holds it).
  */
@@ -30,8 +33,10 @@ class RideSensors(
     private val onImpact: (peakG: Float) -> Unit,
     private val onCleared: (reason: String) -> Unit,
     private val onFix: (Locator.Fix) -> Unit,
+    /** Air pressure in hPa, about once a second, with its System.currentTimeMillis(). */
+    private val onPressure: (hPa: Float, t: Long) -> Unit,
 ) {
-    data class Config(val crash: Boolean, val level: CrashSensitivity, val gpsIntervalMs: Long)
+    data class Config(val crash: Boolean, val level: CrashSensitivity, val gpsIntervalMs: Long, val pressure: Boolean)
 
     private val thread = HandlerThread("AudioRouter:ride").apply { start() }
     private val handler = Handler(thread.looper)
@@ -69,9 +74,29 @@ class RideSensors(
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
 
+    private val pressureListener = object : SensorEventListener {
+        private var lastAt = 0L
+
+        override fun onSensorChanged(event: SensorEvent) {
+            val hPa = event.values[0]
+            val now = System.currentTimeMillis()
+            if (now - lastAt < 900) return // some phones send much more often than asked
+            lastAt = now
+            main.post { onPressure(hPa, now) }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    /** Works out heights above sea level where the GPS doesn't. */
+    private val altitudes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) AltitudeConverter() else null
+
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             detector.onSpeed(location.elapsedRealtimeNanos, if (location.hasSpeed()) location.speed else null)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && location.hasAltitude() && !location.hasMslAltitude()) {
+                runCatching { altitudes?.addMslAltitudeToLocation(context, location) }
+            }
             val fix = Locator.toFix(location)
             main.post { onFix(fix) }
         }
@@ -93,6 +118,10 @@ class RideSensors(
                 sensorManager.registerListener(accelListener, accel, SAMPLE_PERIOD_US, 0, handler)
             if (!crashActive) Log.w(TAG, "No accelerometer: crash detection is off")
         }
+        if (config.pressure) {
+            sensorManager?.getDefaultSensor(Sensor.TYPE_PRESSURE)
+                ?.let { sensorManager.registerListener(pressureListener, it, PRESSURE_PERIOD_US, 0, handler) }
+        }
         if (config.gpsIntervalMs > 0 && Locator.hasPermission(context) && locationManager != null) {
             gpsActive = runCatching {
                 locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, config.gpsIntervalMs, 0f, locationListener, thread.looper)
@@ -107,6 +136,7 @@ class RideSensors(
 
     fun stop() {
         sensorManager?.unregisterListener(accelListener)
+        sensorManager?.unregisterListener(pressureListener)
         runCatching { locationManager?.removeUpdates(locationListener) }
         crashActive = false
         gpsActive = false
@@ -116,5 +146,6 @@ class RideSensors(
     private companion object {
         const val TAG = "AudioRouter"
         const val SAMPLE_PERIOD_US = 20_000 // 50 Hz
+        const val PRESSURE_PERIOD_US = 1_000_000
     }
 }

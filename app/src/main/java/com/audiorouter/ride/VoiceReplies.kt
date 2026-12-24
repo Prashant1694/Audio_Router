@@ -17,6 +17,7 @@ import com.audiorouter.call.CallPhase
 import com.audiorouter.media.HelmetButton
 import com.audiorouter.media.SpeechGate
 import com.audiorouter.media.VoiceRecorder
+import com.audiorouter.ride.track.RideEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -122,6 +123,7 @@ class VoiceReplies(private val context: Context) {
         }
         Graph.chats.sendVoice(peer, result.file, result.durationMs)
         Graph.ride.log("Voice reply to $name (${result.durationMs / 1000} s)")
+        Graph.ride.recorder.note(RideEvent.Kind.REPLY, name)
         Graph.speaker.say("Sent to $name.")
     }
 

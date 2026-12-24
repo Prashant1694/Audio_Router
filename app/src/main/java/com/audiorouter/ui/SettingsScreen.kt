@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.audiorouter.APP_NAME
 import com.audiorouter.BuildConfig
 import com.audiorouter.Graph
 import com.audiorouter.R
@@ -175,7 +176,7 @@ fun SettingsScreen(vm: AppViewModel, onOpenLab: () -> Unit, onOpenTransfer: () -
                     icon = R.drawable.ic_content_copy,
                     title = "Copy call log",
                     subtitle = "If a call misbehaves, share the log so the problem can be found",
-                    onClick = { context.copyText("Audio Router call log", buildCallReport(callLog)) },
+                    onClick = { context.copyText("$APP_NAME call log", buildCallReport(callLog)) },
                 )
                 ActionRow(
                     icon = R.drawable.ic_delete,
@@ -410,14 +411,14 @@ internal fun AboutCard() {
         ) {
             BrandMark(size = 48.dp)
             Column {
-                Text("Audio Router", style = MaterialTheme.typography.titleMedium)
+                Text(APP_NAME, style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Version ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "Free calls with your helmet mic and earphones working together.",
+                    "Free calls, messages and live rides, with your helmet mic and earphones working together.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -427,7 +428,7 @@ internal fun AboutCard() {
 }
 
 private fun buildCallReport(lines: List<String>): String = buildString {
-    appendLine("Audio Router ${BuildConfig.VERSION_NAME} – call log")
+    appendLine("$APP_NAME ${BuildConfig.VERSION_NAME} – call log")
     appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
     appendLine()
     if (lines.isEmpty()) appendLine("(empty)")

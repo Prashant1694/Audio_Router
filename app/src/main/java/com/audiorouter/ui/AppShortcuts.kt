@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.audiorouter.APP_NAME
 import com.audiorouter.Graph
 import com.audiorouter.R
 import com.audiorouter.chat.ChatSummary
@@ -84,7 +85,7 @@ object AppShortcuts {
                 ShortcutManagerCompat.FLAG_MATCH_DYNAMIC or ShortcutManagerCompat.FLAG_MATCH_CACHED,
             ).map { it.id }.filter { it.startsWith(CHAT_PREFIX) }
             ShortcutManagerCompat.removeLongLivedShortcuts(context, ids)
-            ShortcutManagerCompat.disableShortcuts(context, ids, "You signed out of Audio Router on this phone.")
+            ShortcutManagerCompat.disableShortcuts(context, ids, "You signed out of $APP_NAME on this phone.")
             synchronized(pushed) { pushed.clear() }
         }.onFailure { Log.w(TAG, "Couldn't remove the shortcuts", it) }
     }
