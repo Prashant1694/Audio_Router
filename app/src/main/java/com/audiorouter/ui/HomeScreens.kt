@@ -271,6 +271,7 @@ internal fun WelcomeContent(busy: Boolean, error: String?, onSignIn: (String) ->
         Column(
             Modifier
                 .fillMaxWidth()
+                .aboveKeyboard()
                 .padding(top = 8.dp)
                 .appear(4)
                 .glass(MaterialTheme.shapes.extraLarge)
@@ -631,7 +632,7 @@ internal fun LiveCallCard(call: CallState, onReturn: () -> Unit) {
             .fillMaxWidth()
             .springClick(
                 pressed = 0.98f,
-                onClickLabel = "Return to the call",
+                onClickLabel = if (call.ringsHere) "Open the call" else "Return to the call",
                 surface = Modifier
                     .dropShadow(shape, Shadow(radius = 24.dp, color = CallGreen, offset = DpOffset(0.dp, 10.dp), alpha = 0.35f))
                     .clip(shape)
@@ -652,7 +653,11 @@ internal fun LiveCallCard(call: CallState, onReturn: () -> Unit) {
             )
         }
         Column(Modifier.weight(1f)) {
-            Text("On a call with", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.85f))
+            Text(
+                if (call.ringsHere) "Calling you" else "On a call with",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.85f),
+            )
             Text(
                 call.peerName,
                 style = MaterialTheme.typography.titleLarge,
@@ -668,7 +673,7 @@ internal fun LiveCallCard(call: CallState, onReturn: () -> Unit) {
                 .background(Color.White)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
-            Text("Return", style = MaterialTheme.typography.labelLarge, color = CallGreen)
+            Text(if (call.ringsHere) "Open" else "Return", style = MaterialTheme.typography.labelLarge, color = CallGreen)
         }
     }
 }

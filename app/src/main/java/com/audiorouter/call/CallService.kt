@@ -64,7 +64,7 @@ class CallService : Service() {
 
     /** Shows the notification for [state] and sets the service type. False if Android refused. */
     private fun promote(state: CallState?): Boolean {
-        val ringing = state != null && state.direction == CallDirection.INCOMING && state.phase == CallPhase.RINGING
+        val ringing = state != null && state.ringsHere
         val notification: Notification = when {
             state == null -> CallNotifications.ending(this)
             ringing -> CallNotifications.incoming(this, state)

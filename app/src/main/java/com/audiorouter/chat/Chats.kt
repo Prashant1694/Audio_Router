@@ -2,6 +2,7 @@ package com.audiorouter.chat
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.edit
@@ -58,10 +59,11 @@ data class ChatSummary(val contact: Contact, val last: ChatMessage?) {
  * arrived (a receipt, itself a sealed message).
  *
  * Wire format of a sealed message (JSON, then sealed): {"t": type, "at": sent at, "text"?, ...}
- * with type text, voice (dur, blob, fk, size), photo (w, h, blob, fk, size), auto, sos (lat, lng,
- * acc, reason), arrived (place, lat, lng) or loc (lat, lng, acc). [fk] is the file's own key.
+ * with type text, voice (dur, blob, fk, size), photo (w, h, blob, fk, size), video (see
+ * [VideoLanes]), auto, sos (lat, lng, acc, reason), arrived (place, lat, lng) or loc (lat, lng,
+ * acc). [fk] is the file's own key.
  * A receipt: {"t": "rcpt", "d": [ids delivered], "r": [read], "p": [voice notes played],
- * "x": [couldn't open: please send again]}.
+ * "x": [couldn't open: please send again], "drop": [files uploaded for you that you won't need]}.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Chats(private val app: Application) {
@@ -82,9 +84,15 @@ class Chats(private val app: Application) {
     private val random = SecureRandom()
     @Volatile private var contactsPulledAt = 0L
     @Volatile private var startedAt = 0L
+    private var adopted = false
+    /** Signing out: nothing is sent or collected any more, until the next sign-in. */
+    @Volatile private var wiped = false
 
-    /** Voice notes and photos, sent and received. */
+    /** Voice notes, photos and videos, sent and received. */
     val mediaDir: File get() = File(app.filesDir, "chat").apply { mkdirs() }
+
+    /** Videos have lanes of their own: they take long. */
+    val videos = VideoLanes(app, this, scope)
 
     private val _changes = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     /** Something changed in a conversation (the peer's uid), or [ALL] (contacts). */
@@ -141,14 +149,15 @@ class Chats(private val app: Application) {
         scope.launch { changes.conflate().collect { reloadSummaries() } }
     }
 
-    private val ready: Boolean
-        get() = Graph.serverReady && Graph.account.isSignedIn && !_sync.value.serverTooOld
+    internal val ready: Boolean
+        get() = Graph.serverReady && Graph.account.isSignedIn && !_sync.value.serverTooOld && !wiped
 
     // ---------------------------------------------------------------- catching up
 
     /** When the app starts or comes to the front: check the server, contacts, inbox and outbox. */
     fun start(force: Boolean = false) {
         if (!Graph.serverReady || !Graph.account.isSignedIn) return
+        wiped = false
         val now = SystemClock.elapsedRealtime()
         if (!force && startedAt != 0L && now - startedAt < START_GAP_MS) return
         startedAt = now
@@ -158,8 +167,9 @@ class Chats(private val app: Application) {
             runCatching { pullContacts() }
                 .onSuccess { _sync.update { it.copy(problem = null, loadedOnce = true) } }
                 .onFailure { e -> if (e !is CancellationException) _sync.update { it.copy(problem = friendly(e)) } }
-            syncNow()
+            if (!syncNow()) OutboxJob.schedule(app)
             cleanUpMedia()
+            videos.tidy()
         }
     }
 
@@ -186,8 +196,18 @@ class Chats(private val app: Application) {
             false
         }
         val sent = sendAll()
-        downloadPending()
-        return fetched && sent
+        val downloaded = downloadPending()
+        startVideos()
+        return fetched && sent && downloaded
+    }
+
+    /** Lets the videos go on by themselves; nothing waits for them here. */
+    private suspend fun startVideos() = withContext(io) {
+        if (!adopted) {
+            adopted = true
+            if (db.adoptVideos()) changed(ALL)
+        }
+        videos.work()
     }
 
     // ---------------------------------------------------------------- contacts
@@ -339,21 +359,52 @@ class Chats(private val app: Application) {
         scope.launch {
             val m = db.message(id) ?: return@launch
             db.deleteMessage(id)
+            videos.stop(id)
+            forgetFiles(m)
             db.removeOutbox(id)
-            m.media?.let(::deleteMedia)
             changed(m.peer)
+            flushBlobAcks()
         }
     }
 
     /** Deletes your whole conversation with [peer] from this phone. */
     fun clearConversation(peer: String) {
         scope.launch {
-            db.conversation(peer, Int.MAX_VALUE).forEach { m -> m.media?.let(::deleteMedia) }
+            val all = db.conversation(peer, Int.MAX_VALUE)
             db.clearConversation(peer)
+            all.forEach { m ->
+                videos.stop(m.id)
+                forgetFiles(m)
+                // (Texts on their way still go. A video can't: its file is gone.)
+                if (m.type == MsgType.VIDEO) db.removeOutbox(m.id)
+            }
             changed(peer)
             changed(ALL)
+            flushBlobAcks()
         }
     }
+
+    /** After deleting [m] here: its files on this phone, and what waits on the server for it. */
+    private fun forgetFiles(m: ChatMessage) {
+        m.media?.let(::deleteMedia)
+        mediaDir.listFiles { file -> file.nameWithoutExtension == m.id }?.forEach(File::delete)
+        if (m.outgoing) {
+            db.outboxItem(m.id)?.let(::dropUploads)
+        } else {
+            m.data.optString("blob").takeIf { it.isNotEmpty() }?.let(::addBlobAck)
+            m.data.optJSONArray("parts")?.strings()?.forEach(::addBlobAck)
+        }
+    }
+
+    /** Pieces of a video that won't be sent after all: asks [item]'s receiver to clear them off the server. */
+    private fun dropUploads(item: OutboxItem) {
+        val pieces = (item.blob?.optJSONArray("parts") ?: item.payload.optJSONArray("parts"))?.strings().orEmpty()
+        if (pieces.isEmpty()) return
+        pieces.forEach { queueReceipt(item.peer, "drop", it) }
+        sendTrigger.trySend(Unit)
+    }
+
+    private fun JSONArray.strings(): List<String> = (0 until length()).mapNotNull { i -> optString(i).takeIf { it.isNotEmpty() } }
 
     // ---------------------------------------------------------------- sending
 
@@ -376,6 +427,32 @@ class Chats(private val app: Application) {
             JSONObject().put("w", photo.width).put("h", photo.height),
             photo.file,
         )
+
+    /**
+     * Sends the photo or video at [uri], as picked from the phone's gallery. Goes on when you leave
+     * the chat. [onProblem] says why it can't be sent (main thread).
+     */
+    fun sendPicked(peer: String, uri: Uri, onProblem: (String) -> Unit) {
+        scope.launch {
+            val problem = try {
+                val type = withContext(Dispatchers.IO) { app.contentResolver.getType(uri) }.orEmpty()
+                if (type.startsWith("video/")) {
+                    videos.send(peer, uri)
+                } else {
+                    when (val photo = withContext(Dispatchers.IO) { Photos.prepare(app, uri, newMediaFile("photo", "jpg")) }) {
+                        null -> "Couldn't read that photo."
+                        else -> null.also { sendPhoto(peer, photo, null) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't send what was picked", e)
+                "Couldn't read that file."
+            }
+            if (problem != null) withContext(Dispatchers.Main) { onProblem(problem) }
+        }
+    }
 
     fun sendLocation(peer: String, lat: Double, lng: Double, accuracyM: Float?): String =
         enqueue(peer, MsgType.LOCATION, null, location(lat, lng, accuracyM), null)
@@ -440,9 +517,13 @@ class Chats(private val app: Application) {
         val data = JSONObject(m.data.toString()).apply { remove("error") }
         db.updateData(m.id, data)
         db.setState(m.id, MsgState.PENDING)
-        db.queue(OutboxItem(m.id, m.peer, KIND_MSG, payloadOf(m.type, m.text, data, m.createdAt), m.media, null, 0))
+        if (m.type == MsgType.VIDEO) {
+            videos.queue(m.id, m.peer)
+        } else {
+            db.queue(OutboxItem(m.id, m.peer, KIND_MSG, payloadOf(m.type, m.text, data, m.createdAt), m.media, null, 0))
+            sendTrigger.trySend(Unit)
+        }
         changed(m.peer)
-        sendTrigger.trySend(Unit)
     }
 
     /** Sends the outbox in order. True if it's empty now; false: try again later. */
@@ -557,9 +638,11 @@ class Chats(private val app: Application) {
         return blob
     }
 
-    private fun drop(item: OutboxItem, reason: String) {
+    /** Gives up on [item]: its message shows [reason] and can be sent again. */
+    internal fun drop(item: OutboxItem, reason: String) {
         db.removeOutbox(item.id)
-        if (item.kind != KIND_MSG) return
+        if (item.kind == KIND_RCPT) return
+        dropUploads(item)
         val m = db.message(item.id) ?: return
         Log.w(TAG, "Message ${item.id} not sent: $reason")
         db.setState(item.id, MsgState.FAILED)
@@ -596,25 +679,45 @@ class Chats(private val app: Application) {
         if (!Graph.serverReady || !Graph.account.isSignedIn) return
         when (data["type"]) {
             "msg", "rcpt" -> {
-                val pushed = parsePushed(data)
-                if (pushed == null) {
-                    runCatching { fetchInbox() }
-                } else {
-                    val outcome = processLock.withLock { withContext(io) { process(pushed) } }
-                    if (outcome != Outcome.KEEP) {
-                        val blobs = if (outcome == Outcome.DROPPED && pushed.blob != null) listOf(pushed.blob) else emptyList()
-                        runCatching { Graph.server.ackInbox(null, listOf(pushed.id), blobs) }
-                    }
-                }
+                // If it can't be had right now, it's collected as soon as the connection works.
+                if (!takePushed(data)) OutboxJob.schedule(app)
                 sendAll()
-                downloadPending()
+                if (!downloadPending()) OutboxJob.schedule(app)
+                startVideos()
             }
             "contact" -> {
                 runCatching { pullContacts() }
-                val from = data["from"]
+                val from = data["sender"]
                 val name = data["fromName"]
                 if (!from.isNullOrEmpty() && !name.isNullOrEmpty()) ChatNotifications.showContactAdded(app, from, name)
             }
+        }
+    }
+
+    /** Saves the message in a push, or collects it when the push only announces it. False: try again later. */
+    private suspend fun takePushed(data: Map<String, String>): Boolean {
+        val pushed = parsePushed(data)
+        if (pushed != null) {
+            val outcome = processLock.withLock { withContext(io) { process(pushed) } }
+            if (outcome == Outcome.KEEP) return false
+            val blobs = if (outcome == Outcome.DROPPED && pushed.blob != null) listOf(pushed.blob) else emptyList()
+            val more = try {
+                Graph.server.ackInbox(null, listOf(pushed.id), blobs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false // It stays on the server until the next time, and is recognised then.
+            }
+            if (!more) return true
+            // Something else is waiting there: its push may have got lost. Collect it now.
+        }
+        return try {
+            fetchInbox()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't fetch messages: ${e.message}")
+            false
         }
     }
 
@@ -623,7 +726,7 @@ class Chats(private val app: Application) {
         return ServerApi.InboxMessage(
             seq = data["seq"]?.toLongOrNull() ?: 0L,
             id = data["id"] ?: return null,
-            from = data["from"] ?: return null,
+            from = data["sender"] ?: return null,
             kind = if (data["type"] == "rcpt") KIND_RCPT else KIND_MSG,
             body = data["body"] ?: return null,
             blob = data["blob"],
@@ -721,13 +824,14 @@ class Chats(private val app: Application) {
         val code = json.optString("t")
         var type = MsgType.of(code)
         var text = if (json.isNull("text")) null else json.optString("text")
-        if (type.code != code || type in LOCAL_TYPES) {
+        val unknown = type.code != code || type in LOCAL_TYPES
+        if (unknown) {
             // From a newer version of the app: show something rather than nothing.
             type = MsgType.TEXT
             text = text ?: "(A kind of message this version of Audio Router can't show. Update the app to see it.)"
         }
         val data = JSONObject(json.toString()).apply {
-            remove("t")
+            if (!unknown) remove("t") // (else kept, for after the update)
             remove("text")
             remove("at")
             LOCAL_STATE_KEYS.forEach(::remove)
@@ -766,6 +870,11 @@ class Chats(private val app: Application) {
             return (0 until list.length()).mapNotNull { i -> list.optString(i).takeIf { it.isNotEmpty() } }
                 .filter { id -> db.message(id)?.let { it.peer == peer && it.outgoing } == true }
         }
+        val unneeded = json.optJSONArray("drop")?.strings().orEmpty()
+        if (unneeded.isNotEmpty()) {
+            unneeded.take(MAX_DROP).forEach(::addBlobAck)
+            scope.launch { flushBlobAcks() }
+        }
         var any = db.raiseState(ids("d"), MsgState.DELIVERED) > 0
         any = db.raiseState(ids("r"), MsgState.READ) > 0 || any
         for (id in ids("p")) {
@@ -789,11 +898,12 @@ class Chats(private val app: Application) {
 
     // ---------------------------------------------------------------- files
 
-    /** Downloads (and opens) the voice notes and photos sent to you that aren't here yet. */
-    suspend fun downloadPending() {
-        if (!ready) return
-        downloadLock.withLock {
+    /** Downloads (and opens) the voice notes and photos sent to you that aren't here yet. False: try again later. */
+    private suspend fun downloadPending(): Boolean {
+        if (!ready) return true
+        return downloadLock.withLock {
             withContext(io) {
+                var ok = true
                 for (m in db.pendingMedia()) {
                     val blobId = m.data.optString("blob")
                     val fileKey = m.data.optString("fk")
@@ -817,27 +927,40 @@ class Chats(private val app: Application) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: IOException) {
-                        break // offline: next time
+                        ok = false // offline
+                        break
                     } catch (e: E2e.OpenError) {
                         markLost(m, "damaged")
                     } catch (e: ServerError) {
-                        if (e.retryable || e.status == 401) break
+                        if (e.retryable || e.status == 401) {
+                            ok = false
+                            break
+                        }
                         markLost(m, e.code)
                     }
                 }
                 flushBlobAcks()
+                ok
             }
         }
     }
 
-    private fun markLost(m: ChatMessage, reason: String) {
+    internal fun markLost(m: ChatMessage, reason: String) {
+        m.data.optJSONArray("parts")?.let(::release)
         val data = JSONObject(m.data.toString()).apply {
             remove("blob")
+            remove("parts")
             remove("fk")
             put("lost", reason)
         }
         db.updateData(m.id, data)
         changed(m.peer)
+    }
+
+    /** Has the server delete files for this phone that aren't needed any more. */
+    internal fun release(files: JSONArray) {
+        files.strings().forEach(::addBlobAck)
+        scope.launch { flushBlobAcks() }
     }
 
     /** Downloaded files to delete from the server (kept here until the server confirms). */
@@ -863,6 +986,7 @@ class Chats(private val app: Application) {
     private fun extensionFor(type: MsgType) = when (type) {
         MsgType.VOICE -> "m4a"
         MsgType.PHOTO -> "jpg"
+        MsgType.VIDEO -> "mp4"
         else -> "bin"
     }
 
@@ -880,7 +1004,8 @@ class Chats(private val app: Application) {
         val used = db.mediaFiles()
         val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
         mediaDir.listFiles()?.forEach { file ->
-            if (file.path !in used && file.lastModified() < cutoff) file.delete()
+            // A video's picture, and what's here of one still coming, are named after its message.
+            if (file.path !in used && file.lastModified() < cutoff && !db.hasMessage(file.nameWithoutExtension)) file.delete()
         }
     }
 
@@ -923,6 +1048,9 @@ class Chats(private val app: Application) {
 
     /** Forgets all chats on this phone (after the account moved to another phone). */
     suspend fun wipe() = withContext(io) {
+        wiped = true
+        startedAt = 0L
+        videos.stopAll()
         db.close()
         app.deleteDatabase("chats.db")
         mediaDir.deleteRecursively()
@@ -941,11 +1069,11 @@ class Chats(private val app: Application) {
             .sortedWith(compareByDescending<ChatSummary> { it.activityAt }.thenBy { it.contact.name.lowercase() })
     }
 
-    private fun changed(peer: String) {
+    internal fun changed(peer: String) {
         _changes.tryEmit(peer)
     }
 
-    private fun newId(): String = E2e.b64(ByteArray(16).also(random::nextBytes))
+    internal fun newId(): String = E2e.b64(ByteArray(16).also(random::nextBytes))
 
     private fun friendly(e: Throwable): String = when (e) {
         is IOException -> "No connection to the server."
@@ -965,10 +1093,13 @@ class Chats(private val app: Application) {
         const val MAX_CONTACTS = 500
         const val KIND_MSG = "msg"
         const val KIND_RCPT = "rcpt"
+        /** In the outbox only: a video still to be converted and uploaded. Becomes [KIND_MSG] after that. */
+        const val KIND_VIDEO = "video"
+        internal const val MAX_TRIES = 60
         private const val TAG = "AudioRouter"
-        private const val MAX_TRIES = 60
         private const val MAX_PAGES = 30
         private const val RECEIPT_IDS = 120
+        private const val MAX_DROP = 200
         private const val START_GAP_MS = 20_000L
         private const val CONTACTS_GAP_MS = 60_000L
         private const val RECHECK_GAP_MS = 5_000L
@@ -980,6 +1111,6 @@ class Chats(private val app: Application) {
         /** Kept only on this phone, never sent along. */
         private val LOCAL_KEYS = listOf("error", "played", "heard", "resent", "lost", "blob", "fk", "size")
         /** Ones a sender could set to fake local state. */
-        private val LOCAL_STATE_KEYS = listOf("error", "played", "heard", "resent", "lost")
+        private val LOCAL_STATE_KEYS = listOf("error", "played", "heard", "resent", "lost") + VideoLanes.STATE_KEYS
     }
 }

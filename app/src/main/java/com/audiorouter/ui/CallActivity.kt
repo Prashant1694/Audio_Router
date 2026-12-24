@@ -193,8 +193,6 @@ class CallActivity : ComponentActivity() {
         private val LIVE_PHASES = setOf(CallPhase.CONNECTING, CallPhase.ACTIVE, CallPhase.RECONNECTING)
 
         fun intent(context: Context, answer: Boolean = false): Intent =
-            Intent(context, CallActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_ANSWER, answer)
+            screenIntent(context, CallActivity::class.java).putExtra(EXTRA_ANSWER, answer)
     }
 }

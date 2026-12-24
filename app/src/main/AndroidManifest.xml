@@ -68,10 +68,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AudioRouter">
 
+        <!-- adjustResize: the screens make room for the keyboard themselves. Without it Android
+             also slides the whole screen up, and the message box ends up in the middle.
+             configChanges: turning the phone keeps a playing video or a recording going. -->
         <activity
             android:name=".ui.MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

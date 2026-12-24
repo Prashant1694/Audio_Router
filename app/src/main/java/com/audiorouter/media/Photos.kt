@@ -3,6 +3,8 @@ package com.audiorouter.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
@@ -24,7 +26,8 @@ object Photos {
     fun prepare(context: Context, uri: Uri, out: File): Prepared? {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+        // Reading only the size always answers null, readable or not; the size is then in [bounds].
+        (resolver.openInputStream(uri) ?: return null).use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         var sample = 1
@@ -56,7 +59,7 @@ object Photos {
 
         var quality = 82
         var bytes: ByteArray
-        var current = upright
+        var current = onWhite(upright)
         while (true) {
             bytes = ByteArrayOutputStream().use { stream ->
                 current.compress(Bitmap.CompressFormat.JPEG, quality, stream)
@@ -77,6 +80,18 @@ object Photos {
         val result = Prepared(out, current.width, current.height, bytes.size)
         current.recycle()
         return result
+    }
+
+    /** JPEG has no transparency: see-through parts (of a screenshot or a sticker) would turn black. */
+    private fun onWhite(bitmap: Bitmap): Bitmap {
+        if (!bitmap.hasAlpha()) return bitmap
+        val flat = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        Canvas(flat).apply {
+            drawColor(Color.WHITE)
+            drawBitmap(bitmap, 0f, 0f, null)
+        }
+        bitmap.recycle()
+        return flat
     }
 
     /** Decodes [file] at roughly [maxSide] pixels (for a chat bubble). */

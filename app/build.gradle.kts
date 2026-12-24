@@ -27,8 +27,8 @@ android {
         // Android 8.0+. Android 12+ uses the modern call-routing API, older versions the legacy one.
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.5.1"
+        versionCode = 7
+        versionName = "0.6.0"
 
         // Real phones only; leaves out the x86 emulator builds of WebRTC (~30 MB).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -38,8 +38,13 @@ android {
     }
 
     buildTypes {
-        release {
-            isMinifyEnabled = false
+        // The debug build is the one that goes on phones (it's signed with this computer's own key),
+        // so it isn't "debuggable": that would make it start half as fast, and let anyone with a USB
+        // cable and an unlocked phone read the chats.
+        configureEach {
+            isDebuggable = false
+            // Leaves out library code the app never uses (about 15 MB); see proguard-rules.pro.
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -88,9 +93,7 @@ dependencies {
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
@@ -101,6 +104,9 @@ dependencies {
     implementation(libs.webrtc.android)
     implementation(libs.haze)
     implementation(libs.haze.blur)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.effect)
+    implementation(libs.androidx.media3.container)
 
     testImplementation(libs.junit)
     testImplementation(libs.orgjson.tests)

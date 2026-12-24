@@ -11,7 +11,7 @@ Everything is free: the app, and the small server it needs (Cloudflare and Fireb
 | | |
 |---|---|
 | **Calls** | Split routing (helmet mic + earphones), full-band HQ voice, sound controls, recording with the other person's OK, a voice message when they don't answer, a data saver |
-| **Messages** | Text, voice notes, photos and your location, encrypted end to end; they wait on the server until the other phone is online |
+| **Messages** | Text, voice notes, photos, videos and your location, encrypted end to end; they wait on the server until the other phone is online |
 | **Ride mode** | Says who's calling, answers favourites by itself, reads messages aloud, voice replies, the helmet's button, crash detection with a help alert, "reached home safely" |
 | **Group rides and calls** | Up to 6 people talking at once, like an intercom; on rides, a radar shows where everyone is |
 | **People** | Only your contacts can reach you: add them with your friend code, a QR code or a link |
@@ -37,7 +37,7 @@ The app needs a small free backend:
 
 Without step 1 the app still opens, with the Routing Lab and sound settings.
 
-**Updating from an older version?** Run `npx wrangler deploy` again in `server\worker` (see the server README). Until you do, the People tab says "The server needs updating" and calls keep working.
+**Updating from an older version?** Run `npx wrangler deploy` again in `server\worker` (see the server README), then open the Worker's address in a browser: this version of the app goes with `"version":4`. With version 3, messages and invitations only arrive once the app is opened; with anything older, the People tab says "The server needs updating". Calls keep working either way.
 
 ## People
 
@@ -57,7 +57,7 @@ You can only call, message and ride with your contacts, and only they see when y
 - **During a call:**
   - tap **Mic** or **Sound** to pick the device (**In use** marks what the phone is really using);
   - mute; adjust the sound with the **Sound** button (changes apply instantly);
-  - **Messages** opens your chat with them, to send your location or a photo while you talk. The bar at the top of the chat brings you back to the call;
+  - **Messages** opens your chat with them, to send your location, a photo or a video while you talk. The bar at the top of the chat brings you back to the call;
   - **Record the call** asks the other person first. The recording stays on your phone (Settings → **Recordings**, where you can play, share or delete it), and both chats get a note that the call was recorded. Either of you can stop it.
 - **No answer?** The call screen offers **Leave a voice message**: the chat opens already recording, and the message reaches them as soon as their phone is online.
 - **Defaults:** the **Audio** tab sets which kind of mic and sound calls use. It starts as helmet mic + earphones. If a device isn't connected, the call uses the next best one: earphones, then Bluetooth, then the phone.
@@ -66,7 +66,8 @@ You can only call, message and ride with your contacts, and only they see when y
 
 ## Messages
 
-- Text, **voice notes** (tap the mic button; up to 5 minutes), **photos** (sent at up to 1600 pixels) and **your location** (a map link).
+- Text, **voice notes** (tap the mic button; up to 5 minutes), **photos** (sent at up to 1600 pixels), **videos** (up to 3 minutes) and **your location** (a map link).
+- **Videos** are made smaller on your phone before they're sent: about 15 MB a minute, and hardly ever more than 20 MB in all. The place where they were filmed is left out, and HDR videos are turned into normal colours, so they look right on every phone. You can leave the app meanwhile: sending goes on by itself, and picks up where it stopped after a lost connection or a restart. With **Use less data** on, videos are smaller still, and those sent to you wait for Wi-Fi or a tap.
 - **Encrypted end to end:** the server only passes them on and can't read them. Each phone makes its own key when it signs up.
 - **Offline is fine:** messages and files wait on the server until the other phone is online, for up to 30 days, and are deleted from the server once delivered. What you send without a connection goes out when you're back online.
 - Ticks show sent (✓) and delivered (✓✓); they turn blue once read. A clock means it's still waiting to go out.
@@ -161,7 +162,7 @@ Everything stays inside free tiers.
 
 ## Privacy
 
-- Messages, voice notes and photos are encrypted end to end. The server keeps them only until they're delivered (at most 30 days).
+- Messages, voice notes, photos and videos are encrypted end to end. The server keeps them only until they're delivered (at most 30 days).
 - Call audio goes directly between phones, or through the relay, encrypted (WebRTC's SRTP).
 - Call recordings stay on the phone that recorded them.
 - Your location goes only to the people in a group ride while you're in it, and to your help contacts in a crash or SOS alert. Arrival alerts send the place's name, not where it is.
@@ -171,7 +172,8 @@ Everything stays inside free tiers.
 - **Signing in fails:** the message says why.
   - "Couldn't reach the server": check the internet and the address in `gradle.properties`, then rebuild.
   - "isn't fully set up" or "different Firebase project": see the server README's checks.
-- **The other phone doesn't ring, or messages arrive late:**
+- **The other phone doesn't ring, or messages only arrive when the app is opened:**
+  - Open your Worker's address in a browser. If it doesn't say `"version":4`, run `npx wrangler deploy` in `server\worker`.
   - Check that it allowed notifications.
   - Check that the person has opened the app once since installing.
   - If their People tab says "This phone can't be called yet", Google Play services on that phone needs updating.
@@ -186,7 +188,7 @@ Everything stays inside free tiers.
 Each step needs both phones on the new version, and the server redeployed.
 
 1. **Contacts:** on phone A, People → **Add people** → show the QR code; on phone B, scan it. Both People tabs list the other.
-2. **Messages:** send a text, a voice note and a photo. Turn on airplane mode on B, send another from A, turn it off on B: it arrives.
+2. **Messages:** close the app on B (swipe it away), then send a text, a voice note, a photo and a video from A: each shows up on B as a notification. Turn on airplane mode on B, send another from A, turn it off on B: it arrives.
 3. **Calls:** call B, tap **Messages** during the call and send your location, then use the bar to go back. Tap **Record the call**; B taps **Allow**. Hang up: the recording is under Settings → Recordings.
 4. **Voice message:** call B and let B decline. On A, tap **Leave a voice message**.
 5. **Ride mode:** start it on A with the helmet on. Send a message from B: A hears it. Ride tab → **Test the helmet's button**, and press it.
@@ -220,13 +222,14 @@ The split only has to work on the phone the helmet is paired with. The people at
 - Help-alert text messages (SMS) don't go out by themselves: the alert opens your messaging app with the text written and you tap **Send** (unlocking the phone first). The app doesn't ask for permission to send texts itself, because Play Protect refused to install a version that did. Contacts who have the app are alerted automatically, but that needs an internet connection: without one, the alert waits until the phone is back online.
 - The helmet's button can answer and decline calls in ride mode, but it can't hang up: during a call Android sends the button to the phone's own calling system, which this app deliberately doesn't use, because it would take over the audio routing. Hang up on the phone or the notification.
 - Group calls and rides: up to 6 people at once. Every phone sends its voice to every other one, which uses more data and battery than a call.
+- Videos: up to 3 minutes each. At most 64 MB of photos, voice notes and videos can wait on the server for one person. If their phone has been offline that long, sending more says so, and works again once they've opened the app.
 - One server holds up to 500 people.
 - Anyone who has your build of the app can sign up, because the server's address is inside the app. They can only reach people who added them with a friend code, but share the APK only with people you know.
 
 ## Build details
 
 - Android 8.0+ (API 26). Android 12+ uses the modern call-routing API (`setCommunicationDevice`); Android 8–11 uses the legacy Bluetooth SCO API.
-- Unit tests: `.\gradlew.bat testDebugUnitTest` (sound filters, noise reduction, limiter, leveler, Opus and data-saver settings, encryption, friend codes, QR codes, crash detection, map distances, server messages).
+- Unit tests: `.\gradlew.bat testDebugUnitTest` (sound filters, noise reduction, limiter, leveler, Opus and data-saver settings, encryption, friend codes, QR codes, crash detection, map distances, server messages, photo and video sizes, the chat's database, incoming pushes).
 - Design screenshots: `.\gradlew.bat testDebugUnitTest -Pscreenshots=true --tests "*DesignGalleryTest*"` renders the main screens in several palettes, light and dark, to `app\build\outputs\roborazzi\` (Robolectric, no phone needed).
 - Font: Plus Jakarta Sans, under the SIL Open Font License 1.1 (free to bundle). The licence ships in the app at `assets/licenses/PlusJakartaSans-OFL.txt`.
 - Server tests: `npm test` and `npm run test:integration` in `server\worker`.
@@ -254,9 +257,9 @@ app/src/main/java/com/audiorouter/
     CallNotifications.kt     incoming, ongoing and missed-call notifications
     NetworkWatcher.kt        notices Wi-Fi ↔ mobile data switches mid-call
     Sdp.kt                   Opus HQ and data-saver settings
-  chat/                      messages: local database, outbox, notifications
+  chat/                      messages: local database, outbox, video lanes, notifications
   data/                      talking to the server: account, contacts, encryption, friend codes
-  media/                     voice notes, photos, reading aloud, the helmet's button
+  media/                     voice notes, photos, videos, reading aloud, the helmet's button
   push/PushService.kt        wakes up for calls, messages, invitations
   qr/                        QR codes (make and read)
   ride/                      ride mode: start/stop, crash detection, help alerts, arrival alerts, voice replies

@@ -18,12 +18,16 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
@@ -41,17 +45,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -85,11 +93,35 @@ import com.audiorouter.ui.theme.raised
 import com.audiorouter.ui.theme.tabular
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 /** The bar at the top of screens over the tabs: a glass back button and the title. */
 @Composable
 fun BackTopBar(title: String, onBack: () -> Unit, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
     GlassTopBar(title = title, onBack = onBack, subtitle = subtitle, actions = actions)
+}
+
+/**
+ * For a text field with its buttons: while the keyboard is up for it, keeps the whole group in
+ * view, not only the line being typed. Goes on the group, inside a list that ends at the keyboard.
+ */
+@Composable
+fun Modifier.aboveKeyboard(): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    var typing by remember { mutableStateOf(false) }
+    val keyboard = WindowInsets.ime
+    val density = LocalDensity.current
+    LaunchedEffect(typing) {
+        if (!typing) return@LaunchedEffect
+        snapshotFlow { keyboard.getBottom(density) }.collectLatest { height ->
+            if (height == 0) return@collectLatest
+            delay(80) // it's still sliding in: wait until it stands
+            requester.bringIntoView()
+        }
+    }
+    return this
+        .bringIntoViewRequester(requester)
+        .onFocusChanged { typing = it.hasFocus }
 }
 
 /** A round badge with the first letter of a name, in that person's own two-tone colour. */
@@ -541,19 +573,27 @@ fun OngoingCallBar(call: CallState, onClick: () -> Unit, modifier: Modifier = Mo
         status = callStatusText(call),
         onClick = onClick,
         modifier = modifier,
+        action = if (call.ringsHere) "Open" else "Return",
     )
 }
 
 /** A green pill for something live (a call, a group): pulsing dot, what it is, "Return". */
 @Composable
-fun LiveBar(@DrawableRes icon: Int, title: String, status: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun LiveBar(
+    @DrawableRes icon: Int,
+    title: String,
+    status: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    action: String = "Return",
+) {
     val shape = CircleShape
     Row(
         modifier
             .fillMaxWidth()
             .springClick(
                 pressed = 0.97f,
-                onClickLabel = "Return",
+                onClickLabel = action,
                 surface = Modifier
                     .dropShadow(shape, Shadow(radius = 16.dp, color = Color(0xFF1C9A57), offset = DpOffset(0.dp, 6.dp), alpha = 0.3f))
                     .clip(shape)
@@ -585,7 +625,7 @@ fun LiveBar(@DrawableRes icon: Int, title: String, status: String, onClick: () -
             )
         }
         StatusDot(Color.White, size = 7.dp, pulse = true)
-        Text("Return", style = MaterialTheme.typography.labelLarge, color = Color.White)
+        Text(action, style = MaterialTheme.typography.labelLarge, color = Color.White)
     }
 }
 

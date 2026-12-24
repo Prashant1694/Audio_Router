@@ -492,7 +492,7 @@ fun GlassMenu(
         shape = RoundedCornerShape(22.dp),
         containerColor = glassFill(GlassLevel.Solid),
         tonalElevation = 0.dp,
-        shadowElevation = 18.dp,
+        shadowElevation = 8.dp, // (A pop-up has room for no more: a bigger shadow ends in a hard edge.)
         border = BorderStroke(1.dp, glassEdge()),
         content = content,
     )

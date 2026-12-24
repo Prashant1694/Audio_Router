@@ -93,7 +93,7 @@ class CallManager(private val app: Application) {
     init {
         // While a call rings, the helmet's button answers it.
         scope.launch {
-            state.map { it != null && it.direction == CallDirection.INCOMING && it.phase == CallPhase.RINGING }
+            state.map { it?.ringsHere == true }
                 .distinctUntilChanged()
                 .collect { Graph.helmet.ringing(it) }
         }

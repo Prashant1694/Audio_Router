@@ -75,6 +75,19 @@ class E2eTest {
     }
 
     @Test
+    fun filesInPieces() {
+        val key = E2e.newFileKey()
+        val pieces = List(3) { i -> ByteArray(50_000) { (it * (i + 1) % 251).toByte() } }
+        val sealed = pieces.mapIndexed { i, piece -> E2e.sealPart(key, piece, i, 3) }
+        sealed.forEachIndexed { i, piece -> assertArrayEquals(pieces[i], E2e.openPart(key, piece, i, 3)) }
+        // Not in another place, not as part of a shorter file, not as a whole one, not with another key.
+        assertThrows(E2e.OpenError::class.java) { E2e.openPart(key, sealed[0], 1, 3) }
+        assertThrows(E2e.OpenError::class.java) { E2e.openPart(key, sealed[0], 0, 2) }
+        assertThrows(E2e.OpenError::class.java) { E2e.openFile(key, sealed[0]) }
+        assertThrows(E2e.OpenError::class.java) { E2e.openPart(E2e.newFileKey(), sealed[0], 0, 3) }
+    }
+
+    @Test
     fun safetyCodeIsTheSameOnBothPhonesAndChangesWithTheKeys() {
         val code = E2e.safetyCode(alicePub, bobPub)
         assertEquals(code, E2e.safetyCode(bobPub, alicePub))

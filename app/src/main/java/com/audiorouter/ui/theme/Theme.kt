@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -55,7 +56,10 @@ fun CallTheme(seed: Color? = null, appearance: Appearance = Appearance(), conten
 @Composable
 private fun AppTheme(colors: ColorScheme, dark: Boolean, effects: Effects, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalDarkTheme provides dark, LocalEffects provides effects) {
-        MaterialTheme(colorScheme = colors, shapes = AppShapes, typography = AppTypography, content = content)
+        MaterialTheme(colorScheme = colors, shapes = AppShapes, typography = AppTypography) {
+            // Text and icons nobody gave a colour. Material's own default is black, also on dark sheets.
+            CompositionLocalProvider(LocalContentColor provides colors.onSurface, content = content)
+        }
     }
 }
 

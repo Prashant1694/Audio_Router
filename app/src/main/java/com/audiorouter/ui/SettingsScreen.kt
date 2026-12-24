@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -91,7 +92,9 @@ fun SettingsScreen(vm: AppViewModel, onOpenLab: () -> Unit, onOpenTransfer: () -
     val appearance by Graph.appearance.state.collectAsStateWithLifecycle()
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LocalBottomBarSpace.current + 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -129,8 +132,8 @@ fun SettingsScreen(vm: AppViewModel, onOpenLab: () -> Unit, onOpenTransfer: () -
                     ToggleRow(
                         icon = R.drawable.ic_graphic_eq,
                         title = "Use less data",
-                        subtitle = "A third of the mobile data or less, for voice that is a little less full and " +
-                            "slightly more delay. From your next call.",
+                        subtitle = "Calls use a third of the mobile data or less, for voice that is a little less full and " +
+                            "slightly more delay (from your next call). Videos go smaller, and wait for Wi-Fi or your tap.",
                         checked = sound.lowData,
                         onChange = vm::setLowData,
                     )
@@ -235,7 +238,7 @@ internal fun ProfileCard(
                 enter = fadeIn() + expandVertically(Springs.spatial()),
                 exit = fadeOut() + shrinkVertically(Springs.spatial()),
             ) {
-              Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+              Column(Modifier.aboveKeyboard(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it.take(Account.MAX_NAME) },

@@ -349,6 +349,10 @@ class RideManager(private val app: Application) {
                 speaker.say(if (m.text.isNullOrBlank()) "$name sent a photo." else "$name sent a photo: ${clip(m.text)}")
                 offerReply(m.peer, name, s)
             }
+            MsgType.VIDEO -> if (s.readMessages) {
+                speaker.say("$name sent a video.")
+                offerReply(m.peer, name, s)
+            }
             MsgType.LOCATION -> if (s.readMessages) speaker.say("$name shared their location.")
             MsgType.ARRIVED -> if (s.readMessages) speaker.say("$name: ${clip(m.text ?: "Arrived safely.")}")
             MsgType.AUTO -> if (s.readMessages) speaker.say("Auto-reply from $name: ${clip(m.text)}")
@@ -730,6 +734,6 @@ class RideManager(private val app: Application) {
         const val ARRIVED_MAX_MPS = 4f
         const val OK_TEXT = "I'm OK now. Sorry for the alarm."
         val SPOKEN_SECONDS = setOf(20, 10, 5)
-        val AUTO_REPLY_TO = setOf(MsgType.TEXT, MsgType.VOICE, MsgType.PHOTO, MsgType.LOCATION)
+        val AUTO_REPLY_TO = setOf(MsgType.TEXT, MsgType.VOICE, MsgType.PHOTO, MsgType.VIDEO, MsgType.LOCATION)
     }
 }

@@ -82,4 +82,7 @@ data class CallState(
     val noiseLearning: Boolean = false,
     /** Noise reduction has learned the noise for the mic in use. */
     val noiseLearned: Boolean = false,
-)
+) {
+    /** They're calling you, and you haven't answered yet. */
+    val ringsHere: Boolean get() = direction == CallDirection.INCOMING && phase == CallPhase.RINGING
+}

@@ -130,18 +130,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    /** A call wasn't answered: the chat with [peer] opens recording a voice message. */
-    private var voiceMessageFor: String? = null
+    /** The chat with [peer] was asked for from outside. [record]: to leave them a voice message. */
+    data class ChatRequest(val peer: String, val record: Boolean)
 
-    fun requestVoiceMessage(peer: String) {
-        voiceMessageFor = peer
+    private val _chatRequest = MutableStateFlow<ChatRequest?>(null)
+    /** For the chat itself, which may be open already: show the newest message, start recording. */
+    val chatRequest: StateFlow<ChatRequest?> = _chatRequest.asStateFlow()
+
+    /** Shows the chat with [peer]: from a notification, or ([record]) after a call they didn't answer. */
+    fun openChat(peer: String, record: Boolean) {
+        _chatRequest.value = ChatRequest(peer, record)
+        openRoute(Routes.chat(peer))
     }
 
-    /** True once, when the chat with [peer] should start recording a voice message. */
-    fun takeVoiceMessageRequest(peer: String): Boolean {
-        if (voiceMessageFor != peer) return false
-        voiceMessageFor = null
-        return true
+    fun chatRequestDone() {
+        _chatRequest.value = null
     }
 
     fun clearError() {

@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -88,7 +89,6 @@ import com.audiorouter.audio.AudioEndpoint
 import com.audiorouter.audio.fx.SoundParams
 import com.audiorouter.audio.fx.SoundProfile
 import com.audiorouter.audio.kind
-import com.audiorouter.call.CallDirection
 import com.audiorouter.call.CallPhase
 import com.audiorouter.call.CallQuality
 import com.audiorouter.call.CallState
@@ -175,7 +175,7 @@ fun CallScreen(
     soundProfile: SoundProfile = SoundProfile.EVERYDAY,
     appearance: Appearance = Appearance(),
 ) {
-    val incomingRinging = state.direction == CallDirection.INCOMING && state.phase == CallPhase.RINGING
+    val incomingRinging = state.ringsHere
     val ended = state.phase == CallPhase.ENDED
     var sheet by rememberSaveable { mutableStateOf<CallSheet?>(null) }
     LaunchedEffect(ended, incomingRinging) {
@@ -333,9 +333,13 @@ private fun CallerInfo(state: CallState, ended: Boolean) {
             Icon(painterResource(R.drawable.ic_stat_route), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(14.dp))
             Text("Audio Router call", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
+        val recorded = state.recording == RecordState.RECORDING || state.recording == RecordState.PEER_RECORDING
+        val chips = listOf(recorded, state.peerMuted, state.peerRiding).count { it }
         CallAvatar(
             state.peerName,
             ripples = state.phase == CallPhase.RINGING || state.phase == CallPhase.CONNECTING || state.phase == CallPhase.RECONNECTING,
+            // More to say below it: it makes room, so that the buttons stay on the screen.
+            small = !ended && (state.notice != null || chips > 1),
         )
         Text(
             state.peerName,
@@ -374,11 +378,11 @@ private fun CallerInfo(state: CallState, ended: Boolean) {
  * from it; it settles in with a little spring when the screen opens.
  */
 @Composable
-private fun CallAvatar(name: String, ripples: Boolean) {
+private fun CallAvatar(name: String, ripples: Boolean, small: Boolean) {
     val glow = remember(name) { avatarColor(name) }
     val arrival = remember { Animatable(0.82f) }
     LaunchedEffect(Unit) { arrival.animateTo(1f, Springs.bouncy()) }
-    val avatar = 132.dp
+    val avatar by animateDpAsState(if (small) 92.dp else 132.dp, Springs.spatial(), label = "avatar")
     Box(
         Modifier
             .padding(vertical = 8.dp)
@@ -849,6 +853,7 @@ private fun GlassSheet(onDismiss: () -> Unit, sheetState: SheetState, content: @
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = dialogColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         scrimColor = Color.Black.copy(alpha = 0.45f),
         dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
     ) {

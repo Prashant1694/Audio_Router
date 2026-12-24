@@ -1,9 +1,12 @@
 package com.audiorouter.push
 
+import android.content.Intent
 import android.util.Log
 import com.audiorouter.Graph
+import com.audiorouter.chat.OutboxJob
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -14,6 +17,32 @@ import kotlinx.coroutines.withTimeoutOrNull
  * work even when it isn't running.
  */
 class PushService : FirebaseMessagingService() {
+    /** Pushes taken from Firebase's queue along with another one: their turn is right after it. */
+    private val more = ConcurrentLinkedQueue<Intent>()
+
+    /**
+     * The next push in Firebase's queue. When Android doesn't let Firebase start this service (the
+     * app is in the background), Firebase hands the push over in another way, but leaves it in its
+     * queue too (seen in version 26.0.2). From then on every push would get the one before it, and
+     * the newest would be stuck until yet another comes. So this takes all there are, and skips
+     * those already handled.
+     */
+    override fun getStartCommandIntent(originalIntent: Intent?): Intent? {
+        while (true) {
+            val next = super.getStartCommandIntent(originalIntent) ?: break
+            if (!wasHandled(next)) more.add(next)
+        }
+        return more.poll()
+    }
+
+    override fun handleIntent(intent: Intent) {
+        var next: Intent? = intent
+        while (next != null) {
+            markHandled(next)
+            super.handleIntent(next)
+            next = more.poll()
+        }
+    }
 
     // Deprecated with registration tokens (see Account.pushToken); still called while they work.
     @Deprecated("Firebase registration tokens are being replaced by installation ids")
@@ -57,11 +86,23 @@ class PushService : FirebaseMessagingService() {
                 runCatching { block() }.onFailure { Log.w(TAG, "Handling a push failed", it) }
             }
             if (finished == null) Log.w(TAG, "Handling a push took too long; the rest happens later")
+            if (finished?.isSuccess != true) OutboxJob.schedule(applicationContext)
         }
     }
 
     private companion object {
         const val TAG = "AudioRouter"
         const val HANDLE_LIMIT_MS = 9_000L
+        const val MAX_HANDLED = 200
+
+        /** The latest pushes handled, by Firebase's id for them. */
+        val handled = LinkedHashSet<String>()
+
+        fun wasHandled(push: Intent): Boolean = synchronized(handled) { push.getStringExtra("google.message_id") in handled }
+
+        fun markHandled(push: Intent) = synchronized(handled) {
+            push.getStringExtra("google.message_id")?.let(handled::add)
+            while (handled.size > MAX_HANDLED) handled.remove(handled.first())
+        }
     }
 }

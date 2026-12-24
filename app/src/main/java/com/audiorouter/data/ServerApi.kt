@@ -14,10 +14,14 @@ import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.Buffer
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.PeerConnection
@@ -180,24 +184,28 @@ class ServerApi(
         return InboxPage(messages, json.optBoolean("more"))
     }
 
-    /** Deletes saved messages from the inbox: all up to [upTo], those with [ids], and the files [blobs]. */
-    suspend fun ackInbox(upTo: Long?, ids: List<String>, blobs: List<String>) {
+    /**
+     * Deletes saved messages from the inbox: all up to [upTo], those with [ids], and the files
+     * [blobs]. True if other messages are still waiting there (servers before version 4 don't say).
+     */
+    suspend fun ackInbox(upTo: Long?, ids: List<String>, blobs: List<String>): Boolean {
         val body = JSONObject()
         if (upTo != null && upTo > 0) body.put("upTo", upTo)
         if (ids.isNotEmpty()) body.put("ids", JSONArray(ids))
         if (blobs.isNotEmpty()) body.put("blobs", JSONArray(blobs))
-        call("POST", "/v1/inbox/ack", body)
+        return call("POST", "/v1/inbox/ack", body).optBoolean("more")
     }
 
-    /** Uploads a sealed file for [to]. Returns its id. */
-    suspend fun uploadBlob(to: String, bytes: ByteArray): String {
-        val json = callRaw("POST", "/v1/blobs?to=$to", bytes.toRequestBody(OCTETS)).let(::checkedJson)
+    /** Uploads a sealed file for [to]. Returns its id. [onProgress] gets the bytes sent so far (any thread). */
+    suspend fun uploadBlob(to: String, bytes: ByteArray, onProgress: ((Int) -> Unit)? = null): String {
+        val body = if (onProgress == null) bytes.toRequestBody(OCTETS) else CountedBody(bytes, onProgress)
+        val json = callRaw("POST", "/v1/blobs?to=$to", body).let(::checkedJson)
         return json.getString("id")
     }
 
-    /** A sealed file sent to you, or null if the server no longer has it. */
-    suspend fun downloadBlob(id: String): ByteArray? {
-        val (status, bytes) = callRaw("GET", "/v1/blobs/$id", null)
+    /** A sealed file sent to you, or null if the server no longer has it. [onProgress] gets the bytes here so far. */
+    suspend fun downloadBlob(id: String, onProgress: ((Int) -> Unit)? = null): ByteArray? {
+        val (status, bytes) = callRaw("GET", "/v1/blobs/$id", null, onProgress)
         if (status == 404) return null
         if (status !in 200..299) throw ServerError(status, runCatching { JSONObject(String(bytes)).str("error") }.getOrNull() ?: "http_$status", null)
         return bytes
@@ -322,13 +330,18 @@ class ServerApi(
     }
 
     /** Like [call] but with raw bytes in and out (files). */
-    private suspend fun callRaw(method: String, path: String, body: okhttp3.RequestBody?): Pair<Int, ByteArray> {
+    private suspend fun callRaw(
+        method: String,
+        path: String,
+        body: RequestBody?,
+        onProgress: ((Int) -> Unit)? = null,
+    ): Pair<Int, ByteArray> {
         if (!base.startsWith("https://")) throw IOException("The server address isn't set in this build")
         val used = token() ?: throw ServerError(401, "not_signed_in", null)
-        val first = executeRaw(method, path, body, used)
+        val first = executeRaw(method, path, body, used, onProgress)
         if (first.first == 401 && renew(used)) {
             val again = token() ?: throw ServerError(401, "not_signed_in", null)
-            return executeRaw(method, path, body, again)
+            return executeRaw(method, path, body, again, onProgress)
         }
         return first
     }
@@ -336,15 +349,46 @@ class ServerApi(
     private fun checkedJson(result: Pair<Int, ByteArray>): JSONObject =
         checked(result.first to runCatching { JSONObject(String(result.second)) }.getOrNull())
 
-    private suspend fun executeRaw(method: String, path: String, body: okhttp3.RequestBody?, auth: String): Pair<Int, ByteArray> =
+    private suspend fun executeRaw(
+        method: String,
+        path: String,
+        body: RequestBody?,
+        auth: String,
+        onProgress: ((Int) -> Unit)?,
+    ): Pair<Int, ByteArray> =
         withContext(Dispatchers.IO) {
             val request = Request.Builder()
                 .url(base + path)
                 .header("Authorization", "Bearer $auth")
                 .method(method, body)
                 .build()
-            files.newCall(request).await().use { response -> response.code to response.body.bytes() }
+            files.newCall(request).await().use { response -> response.code to read(response.body, onProgress) }
         }
+
+    private fun read(body: ResponseBody, onProgress: ((Int) -> Unit)?): ByteArray {
+        if (onProgress == null) return body.bytes()
+        val all = Buffer()
+        val source = body.source()
+        while (source.read(all, STEP) != -1L) onProgress(all.size.toInt())
+        return all.readByteArray()
+    }
+
+    /** Sends [bytes] a little at a time and says how far it is. */
+    private class CountedBody(private val bytes: ByteArray, private val onProgress: (Int) -> Unit) : RequestBody() {
+        override fun contentType() = OCTETS
+
+        override fun contentLength() = bytes.size.toLong()
+
+        override fun writeTo(sink: BufferedSink) {
+            var sent = 0
+            while (sent < bytes.size) {
+                val n = minOf(STEP.toInt(), bytes.size - sent)
+                sink.write(bytes, sent, n)
+                sent += n
+                onProgress(sent)
+            }
+        }
+    }
 
     private fun checked(result: Pair<Int, JSONObject?>): JSONObject {
         val (status, json) = result
@@ -385,6 +429,7 @@ class ServerApi(
         val USER_AGENT = "AudioRouter/${BuildConfig.VERSION_NAME} (Android)"
         val JSON = "application/json; charset=utf-8".toMediaType()
         val OCTETS = "application/octet-stream".toMediaType()
+        const val STEP = 32 * 1024L
         const val ICE_CACHE_MS = 60 * 60 * 1000L
         const val NO_RELAY_CACHE_MS = 2 * 60 * 1000L
         val FALLBACK_ICE = listOf("stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302")

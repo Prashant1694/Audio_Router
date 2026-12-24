@@ -474,7 +474,7 @@ class RoomManager(private val app: Application) {
     fun onInvite(data: Map<String, String>) {
         val roomId = data["roomId"] ?: return
         val kind = data["kind"]?.takeIf { it == RoomView.KIND_CALL || it == RoomView.KIND_RIDE } ?: RoomView.KIND_RIDE
-        val from = data["from"].orEmpty()
+        val from = data["sender"].orEmpty()
         val fromName = data["fromName"].orEmpty().ifBlank { "Someone" }
         val sentAt = data["sentAt"]?.toLongOrNull()
         scope.launch {

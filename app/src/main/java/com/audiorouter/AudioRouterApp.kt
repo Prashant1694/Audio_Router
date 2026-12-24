@@ -49,7 +49,13 @@ class AudioRouterApp : Application() {
         override fun onActivityStarted(activity: Activity) {
             startedActivities++
             if (startedActivities != 1) return
-            if (Graph.callingReady && Graph.account.isSignedIn) Graph.chats.start()
+            if (Graph.callingReady && Graph.account.isSignedIn) {
+                Graph.chats.start()
+                Graph.appScope.launch {
+                    runCatching { Graph.account.refreshDevice(REFRESH_GAP_MS) }
+                        .onFailure { Log.w(TAG, "Couldn't refresh the push registration", it) }
+                }
+            }
             // A ride started without the app open: now Android can allow it the mic and location.
             val ride = Graph.ride.state.value
             if (ride.active && (!ride.micReady || !ride.locationReady)) RideService.refresh(this@AudioRouterApp)
@@ -87,5 +93,7 @@ class AudioRouterApp : Application() {
 
     private companion object {
         const val TAG = "AudioRouter"
+        /** How long the push registration counts as fresh. */
+        const val REFRESH_GAP_MS = 6 * 60 * 60_000L
     }
 }

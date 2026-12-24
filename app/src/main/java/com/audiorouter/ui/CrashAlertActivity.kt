@@ -208,9 +208,7 @@ class CrashAlertActivity : ComponentActivity() {
         private const val EXTRA_TELL_OK = "tell_ok"
 
         /** Shows the alert in progress. */
-        fun intent(context: Context): Intent =
-            Intent(context, CrashAlertActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        fun intent(context: Context): Intent = screenIntent(context, CrashAlertActivity::class.java)
 
         /** "I need help": starts a short countdown and shows it. */
         fun helpIntent(context: Context): Intent = intent(context).putExtra(EXTRA_HELP, true).setAction("help")

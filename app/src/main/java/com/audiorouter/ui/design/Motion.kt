@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.ripple
@@ -68,6 +69,9 @@ fun Modifier.pressScale(interaction: MutableInteractionSource, pressed: Float = 
  * [surface] is what the press squeezes along with the content: the thing's shadow, shape, fill
  * and edge. Put that decoration here rather than before this modifier, or only the content would
  * move while the button stayed still. Its clip also bounds the ripple.
+ *
+ * Something clickable takes long presses too: inside a thing with a long press of its own (a
+ * picture in a message), pass that on as [onLongClick].
  */
 @Composable
 fun Modifier.springClick(
@@ -76,24 +80,43 @@ fun Modifier.springClick(
     haptic: Boolean = false,
     role: Role? = Role.Button,
     onClickLabel: String? = null,
+    onLongClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
     surface: Modifier = Modifier,
     onClick: () -> Unit,
 ): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val haptics = LocalHapticFeedback.current
+    val click = {
+        if (haptic) haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+        onClick()
+    }
     return this
         .pressScale(interaction, pressed)
         .then(surface)
-        .clickable(
-            interactionSource = interaction,
-            indication = ripple(),
-            enabled = enabled,
-            role = role,
-            onClickLabel = onClickLabel,
-        ) {
-            if (haptic) haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-            onClick()
-        }
+        .then(
+            if (onLongClick == null) {
+                Modifier.clickable(
+                    interactionSource = interaction,
+                    indication = ripple(),
+                    enabled = enabled,
+                    role = role,
+                    onClickLabel = onClickLabel,
+                    onClick = click,
+                )
+            } else {
+                Modifier.combinedClickable(
+                    interactionSource = interaction,
+                    indication = ripple(),
+                    enabled = enabled,
+                    role = role,
+                    onClickLabel = onClickLabel,
+                    onLongClickLabel = onLongClickLabel,
+                    onLongClick = onLongClick,
+                    onClick = click,
+                )
+            },
+        )
 }
 
 /**

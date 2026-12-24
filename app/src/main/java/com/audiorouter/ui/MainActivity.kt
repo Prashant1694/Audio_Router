@@ -46,7 +46,9 @@ import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.audiorouter.Graph
@@ -78,14 +80,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         volumeControlStream = AudioManager.STREAM_VOICE_CALL
+        // First, so that the app can open on the chat it was started for.
+        val fresh = savedInstanceState == null
+        if (fresh) handleIntent(intent)
         setContent {
             val appearance by Graph.appearance.state.collectAsStateWithLifecycle()
             AudioRouterTheme(appearance) {
                 SystemBarsFollowTheme(this)
-                AppRoot(vm, openCall = { startActivity(CallActivity.intent(this)) })
+                BackgroundFirst(fresh) {
+                    AppRoot(vm, openCall = { startActivity(CallActivity.intent(this)) })
+                }
             }
         }
-        if (savedInstanceState == null) handleIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -104,11 +110,8 @@ class MainActivity : ComponentActivity() {
         }
         intent.getStringExtra(EXTRA_CHAT_UID)?.let { uid ->
             intent.removeExtra(EXTRA_CHAT_UID)
-            if (intent.getBooleanExtra(EXTRA_RECORD, false)) {
-                intent.removeExtra(EXTRA_RECORD)
-                vm.requestVoiceMessage(uid)
-            }
-            vm.openRoute(Routes.chat(uid))
+            vm.openChat(uid, record = intent.getBooleanExtra(EXTRA_RECORD, false))
+            intent.removeExtra(EXTRA_RECORD)
         }
         if (intent.getBooleanExtra(EXTRA_RIDE, false)) {
             intent.removeExtra(EXTRA_RIDE)
@@ -140,9 +143,7 @@ class MainActivity : ComponentActivity() {
         private const val EXTRA_ROOM = "room"
         private const val EXTRA_START_RIDE = "startRide"
 
-        fun intent(context: Context): Intent =
-            Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        fun intent(context: Context): Intent = screenIntent(context, MainActivity::class.java)
 
         fun callBackIntent(context: Context, uid: String, name: String): Intent =
             intent(context).putExtra(EXTRA_CALL_UID, uid).putExtra(EXTRA_CALL_NAME, name).setAction("call:$uid")
@@ -160,6 +161,23 @@ class MainActivity : ComponentActivity() {
         /** Opens the group call or ride you're in. */
         fun roomIntent(context: Context): Intent = intent(context).putExtra(EXTRA_ROOM, true).setAction("room")
     }
+}
+
+/**
+ * At a fresh start, the first frame is only the window's plain background; [content] is ready, but
+ * drawn from the second one on. Android takes its start screen away as soon as the first frame is
+ * on its way, and the glass needs a moment to draw for the first time: until then the window would
+ * be black.
+ */
+@Composable
+private fun BackgroundFirst(fresh: Boolean, content: @Composable () -> Unit) {
+    var drawn by remember { mutableStateOf(!fresh) }
+    LaunchedEffect(Unit) { withFrameNanos { drawn = true } }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawWithContent { if (drawn) drawContent() },
+    ) { content() }
 }
 
 /** Light or dark status-bar icons to match the app's theme (which can differ from the phone's). */
@@ -215,8 +233,11 @@ private fun AppRoot(vm: AppViewModel, openCall: () -> Unit) {
     val route by vm.route.collectAsStateWithLifecycle()
     val chats by vm.chats.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(Tab.PEOPLE) }
-    // Screens over the tabs, newest last, one per line.
-    var stackText by rememberSaveable { mutableStateOf("") }
+    // Screens over the tabs, newest last, one per line. Started from a message's notification, the
+    // app opens on that chat instead of sliding to it from the tabs.
+    var stackText by rememberSaveable {
+        mutableStateOf(route?.takeIf { signedIn && it.startsWith("chat:") }.orEmpty())
+    }
     val stack = stackText.split('\n').filter { it.isNotEmpty() }
     val push: (String) -> Unit = { r -> if (stack.lastOrNull() != r) stackText = (stack + r).joinToString("\n") }
     val pop: () -> Unit = { stackText = stack.dropLast(1).joinToString("\n") }

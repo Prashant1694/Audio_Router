@@ -197,7 +197,7 @@ fun ContactScreen(
         GlassDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear your chat with ${c2.name}?") },
-            text = { Text("The messages, voice notes and photos are deleted from this phone. ${c2.name} keeps their copy.") },
+            text = { Text("The messages, voice notes, photos and videos are deleted from this phone. ${c2.name} keeps their copy.") },
             confirmButton = {
                 TextButton(
                     onClick = {

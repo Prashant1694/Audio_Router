@@ -30,6 +30,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -87,6 +88,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -169,7 +171,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** One conversation: messages, voice notes, photos and locations, and a box to write in. */
+/** One conversation: messages, voice notes, photos, videos and locations, and a box to write in. */
 @Composable
 fun ChatScreen(
     peer: String,
@@ -185,18 +187,37 @@ fun ChatScreen(
     val live = call?.takeIf { it.phase != CallPhase.ENDED }
     val inCall = live != null
     val callPerson = rememberCallLauncher(vm, openCall)
-    val recordNow = remember(peer) { vm.takeVoiceMessageRequest(peer) }
 
     LifecycleResumeEffect(peer) {
         chats.setOpenPeer(peer)
         onPauseOrDispose { if (chats.openPeer == peer) chats.setOpenPeer(null) }
     }
 
-    var viewing by remember { mutableStateOf<File?>(null) }
+    // The photo or video on screen (its file).
+    var viewing by rememberSaveable(peer) { mutableStateOf<String?>(null) }
     val c = contact
     val name = c?.name ?: "…"
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // At the newest message, the chat stays there when more come in, however many at once (the app
+    // was in the background). Scrolled back to older ones, it stays where it is.
+    var following by rememberSaveable(peer) { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to (listState.firstVisibleItemIndex <= 2) }
+            .collect { (scrolling, near) -> if (scrolling) following = near }
+    }
+
+    // Asked for by a notification, or after a call they didn't answer, maybe with this chat open already.
+    val request by vm.chatRequest.collectAsStateWithLifecycle()
+    var recordNow by remember(peer) { mutableStateOf(false) }
+    LaunchedEffect(request, peer) {
+        val asked = request?.takeIf { it.peer == peer } ?: return@LaunchedEffect
+        vm.chatRequestDone()
+        viewing = null
+        following = true
+        if (asked.record) recordNow = true
+        scope.launch { listState.scrollToItem(0) }
+    }
 
     ScreenScaffold(
         topBar = {
@@ -232,7 +253,7 @@ fun ChatScreen(
         },
         bottomBar = {
             if (c != null && !c.removed) {
-                Composer(peer = peer, enabled = c.key != null, inCall = inCall, recordNow = recordNow)
+                Composer(peer = peer, enabled = c.key != null, inCall = inCall, recordNow = recordNow, onRecordNow = { recordNow = false })
             } else {
                 Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
             }
@@ -244,7 +265,8 @@ fun ChatScreen(
                 peerName = name,
                 padding = padding,
                 listState = listState,
-                onOpenPhoto = { viewing = it },
+                following = following,
+                onOpen = { viewing = it.path },
                 onCallBack = { c?.let { callPerson(it.toPerson()) } },
             )
             // Scrolled back through older messages: a way down to the newest.
@@ -267,7 +289,10 @@ fun ChatScreen(
         }
     }
 
-    viewing?.let { file -> PhotoViewer(file, onClose = { viewing = null }) }
+    viewing?.let { path ->
+        val file = File(path)
+        if (file.extension == "mp4") VideoViewer(file, onClose = { viewing = null }) else PhotoViewer(file, onClose = { viewing = null })
+    }
 }
 
 /** The frosted bar on top: back, who it is (tap for their settings), call. Messages scroll under it. */
@@ -398,8 +423,11 @@ internal fun MessageList(
     peerName: String,
     padding: PaddingValues,
     listState: LazyListState,
-    onOpenPhoto: (File) -> Unit,
+    /** A photo or video was tapped. */
+    onOpen: (File) -> Unit,
     onCallBack: () -> Unit,
+    /** Keep the newest message in view as more come in. */
+    following: Boolean = true,
 ) {
     // What was there when the chat opened stays put; messages that arrive later pop in.
     val initial = remember(messages != null) { messages?.mapTo(HashSet()) { it.id } }
@@ -418,12 +446,12 @@ internal fun MessageList(
         return
     }
     val rows = remember(messages) { chatRows(messages) }
-    // Follow new messages when already at the bottom, and always after sending one (the newest
-    // is item 0: the list is upside down).
+    // Down to the newest message when it follows them, and always after sending one (the newest is
+    // item 0: the list is upside down).
     val newest = rows.firstOrNull()
     LaunchedEffect(newest?.key) {
         val mine = (newest as? ChatRow.Msg)?.m?.outgoing == true
-        if (mine || listState.firstVisibleItemIndex <= 2) listState.animateScrollToItem(0)
+        if (mine || following) listState.animateScrollToItem(0)
     }
     LazyColumn(
         state = listState,
@@ -441,7 +469,7 @@ internal fun MessageList(
                 is ChatRow.Day -> DayLabel(row.at, Modifier.animateItem())
                 is ChatRow.Msg -> {
                     val pop = remember(row.key) { initial != null && row.key !in initial && popped.add(row.key) }
-                    MessageRow(row, peerName, pop, onOpenPhoto, onCallBack, Modifier.animateItem(fadeInSpec = null))
+                    MessageRow(row, peerName, pop, onOpen, onCallBack, Modifier.animateItem(fadeInSpec = null))
                 }
             }
         }
@@ -468,7 +496,7 @@ private fun EmptyChat(peerName: String, modifier: Modifier) {
             }
             Text("Say hello to $peerName", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
             Text(
-                "Messages, voice notes and photos are end-to-end encrypted: only you two can see them. " +
+                "Messages, voice notes, photos and videos are end-to-end encrypted: only you two can see them. " +
                     "The server only holds them until $peerName's phone has them.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -530,7 +558,7 @@ private fun MessageRow(
     row: ChatRow.Msg,
     peerName: String,
     pop: Boolean,
-    onOpenPhoto: (File) -> Unit,
+    onOpen: (File) -> Unit,
     onCallBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -568,7 +596,7 @@ private fun MessageRow(
     val arrival = remember { Animatable(if (pop) 0f else 1f) }
     LaunchedEffect(Unit) { if (pop) arrival.animateTo(1f, Springs.bouncy()) }
     val interaction = remember { MutableInteractionSource() }
-    val tight = m.type == MsgType.PHOTO || (m.type == MsgType.LOCATION && m.lat != null)
+    val tight = m.type == MsgType.PHOTO || m.type == MsgType.VIDEO || (m.type == MsgType.LOCATION && m.lat != null)
     val inset = if (tight) 10.dp else 0.dp
     Column(
         modifier
@@ -601,7 +629,7 @@ private fun MessageRow(
                     .combinedClickable(
                         interactionSource = interaction,
                         indication = ripple(color = style.content),
-                        onLongClickLabel = "Message options",
+                        onLongClickLabel = MESSAGE_OPTIONS,
                         onLongClick = { menu = true },
                         onClick = { if (failed) Graph.chats.retry(m.id) },
                     )
@@ -609,7 +637,14 @@ private fun MessageRow(
                 verticalArrangement = Arrangement.spacedBy(if (tight) 6.dp else 3.dp),
             ) {
                 CompositionLocalProvider(LocalContentColor provides style.content) {
-                    MessageBody(m, peerName, inset, onOpenPhoto, onCallBack)
+                    MessageBody(
+                        m,
+                        peerName,
+                        inset,
+                        onOpen = if (failed) ({ Graph.chats.retry(m.id) }) else onOpen,
+                        onMenu = { menu = true },
+                        onCallBack = onCallBack,
+                    )
                     MetaLine(
                         m,
                         Modifier
@@ -625,7 +660,11 @@ private fun MessageRow(
                 ChatText.failure(m.data.optString("error").ifEmpty { null }),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                // ("Tap to try again": that has to work on these words too, not only on the bubble.)
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClickLabel = "Send again") { Graph.chats.retry(m.id) }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
             )
         }
     }
@@ -683,8 +722,19 @@ private fun MessageMenu(m: ChatMessage, failed: Boolean, expanded: Boolean, onDi
     }
 }
 
+/** What a long press on a message does, for screen readers. */
+internal const val MESSAGE_OPTIONS = "Message options"
+
+/** [onMenu]: a long press on something in the message that can be tapped itself. */
 @Composable
-private fun MessageBody(m: ChatMessage, peerName: String, inset: Dp, onOpenPhoto: (File) -> Unit, onCallBack: () -> Unit) {
+private fun MessageBody(
+    m: ChatMessage,
+    peerName: String,
+    inset: Dp,
+    onOpen: (File) -> Unit,
+    onMenu: () -> Unit,
+    onCallBack: () -> Unit,
+) {
     when (m.type) {
         MsgType.TEXT -> Text(m.text.orEmpty(), style = MaterialTheme.typography.bodyLarge)
         MsgType.AUTO -> {
@@ -698,12 +748,13 @@ private fun MessageBody(m: ChatMessage, peerName: String, inset: Dp, onOpenPhoto
         }
         MsgType.VOICE -> VoiceNote(m)
         MsgType.PHOTO -> {
-            PhotoThumb(m, onOpenPhoto)
+            PhotoThumb(m, onOpen, onMenu)
             if (!m.text.isNullOrBlank()) {
                 Text(m.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = inset))
             }
         }
-        MsgType.LOCATION -> LocationBody(m, if (m.outgoing) "Your location" else "$peerName's location", inset)
+        MsgType.VIDEO -> VideoThumb(m, onOpen, onMenu)
+        MsgType.LOCATION -> LocationBody(m, if (m.outgoing) "Your location" else "$peerName's location", inset, onMenu)
         MsgType.SOS -> {
             val crash = m.data.optString("reason") == "crash"
             Text(
@@ -715,7 +766,7 @@ private fun MessageBody(m: ChatMessage, peerName: String, inset: Dp, onOpenPhoto
                 style = MaterialTheme.typography.titleMedium,
             )
             if (!m.text.isNullOrBlank()) Text(m.text, style = MaterialTheme.typography.bodyMedium)
-            if (m.lat != null) LocationBody(m, if (m.outgoing) "Where you were" else "Where they are", 0.dp)
+            if (m.lat != null) LocationBody(m, if (m.outgoing) "Where you were" else "Where they are", 0.dp, onMenu)
             if (!m.outgoing) {
                 Row(
                     Modifier
@@ -900,7 +951,7 @@ private fun waveShape(seed: Int): FloatArray {
 }
 
 @Composable
-private fun PhotoThumb(m: ChatMessage, onOpen: (File) -> Unit) {
+private fun PhotoThumb(m: ChatMessage, onOpen: (File) -> Unit, onMenu: () -> Unit) {
     val file = m.media?.let(::File)?.takeIf { it.exists() }
     val bitmap by produceState<ImageBitmap?>(null, m.media) {
         value = file?.let { withContext(Dispatchers.IO) { Photos.thumbnail(it, 720)?.asImageBitmap() } }
@@ -917,6 +968,8 @@ private fun PhotoThumb(m: ChatMessage, onOpen: (File) -> Unit) {
                     Modifier.springClick(
                         pressed = 0.97f,
                         onClickLabel = "Open photo",
+                        onLongClickLabel = MESSAGE_OPTIONS,
+                        onLongClick = onMenu,
                         surface = Modifier
                             .clip(RoundedCornerShape(18.dp))
                             .background(content.copy(alpha = 0.1f)),
@@ -949,13 +1002,13 @@ private fun PhotoThumb(m: ChatMessage, onOpen: (File) -> Unit) {
 }
 
 @Composable
-private fun LocationBody(m: ChatMessage, title: String, inset: Dp) {
+private fun LocationBody(m: ChatMessage, title: String, inset: Dp, onMenu: () -> Unit) {
     val context = LocalContext.current
     val lat = m.lat ?: return
     val lng = m.lng ?: return
     val open = { openMap(context, lat, lng, title) }
     Column(Modifier.width(248.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        MapTile(onClick = open)
+        MapTile(onClick = open, onMenu = onMenu)
         Row(Modifier.padding(horizontal = inset), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -976,7 +1029,7 @@ private fun LocationBody(m: ChatMessage, title: String, inset: Dp) {
  * when this is tapped.
  */
 @Composable
-private fun MapTile(onClick: () -> Unit) {
+private fun MapTile(onClick: () -> Unit, onMenu: () -> Unit) {
     val content = LocalContentColor.current
     Box(
         Modifier
@@ -985,6 +1038,8 @@ private fun MapTile(onClick: () -> Unit) {
             .springClick(
                 pressed = 0.97f,
                 onClickLabel = "Open map",
+                onLongClickLabel = MESSAGE_OPTIONS,
+                onLongClick = onMenu,
                 surface = Modifier
                     .clip(RoundedCornerShape(18.dp))
                     .background(content.copy(alpha = 0.08f)),
@@ -1106,9 +1161,12 @@ private fun CallLine(m: ChatMessage, onCallBack: () -> Unit, modifier: Modifier 
     }
 }
 
-/** The box at the bottom: text, or a voice note being recorded; photo and location buttons. */
+/**
+ * The box at the bottom: text, or a voice note being recorded; photo, video and location buttons.
+ * [recordNow]: starts a voice note right away, once (told by [onRecordNow]).
+ */
 @Composable
-internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow: Boolean = false) {
+internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow: Boolean = false, onRecordNow: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by rememberSaveable(peer) { mutableStateOf("") }
@@ -1135,23 +1193,15 @@ internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startRecording() else context.toast("Voice messages need the microphone.")
     }
-    // After a call that wasn't answered: start the voice message right away (once).
-    var autoStarted by rememberSaveable(peer) { mutableStateOf(false) }
+    // After a call that wasn't answered: start the voice message right away.
     LaunchedEffect(recordNow, enabled) {
-        if (recordNow && enabled && !autoStarted) {
-            autoStarted = true
+        if (recordNow && enabled) {
+            onRecordNow()
             if (context.isGranted(Manifest.permission.RECORD_AUDIO)) startRecording() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val prepared = withContext(Dispatchers.IO) {
-                    runCatching { Photos.prepare(context, uri, Graph.chats.newMediaFile("photo", "jpg")) }.getOrNull()
-                }
-                if (prepared == null) context.toast("Couldn't read that photo.") else Graph.chats.sendPhoto(peer, prepared, null)
-            }
-        }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) Graph.chats.sendPicked(peer, uri) { problem -> context.applicationContext.toast(problem) }
     }
 
     fun shareLocation() {
@@ -1222,9 +1272,9 @@ internal fun Composer(peer: String, enabled: Boolean, inCall: Boolean, recordNow
                             level = GlassLevel.Card,
                         ) { attachMenu = true }
                         GlassMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, offset = DpOffset(0.dp, (-8).dp)) {
-                            GlassMenuItem("Photo", icon = R.drawable.ic_photo, onClick = {
+                            GlassMenuItem("Photo or video", icon = R.drawable.ic_photo, onClick = {
                                 attachMenu = false
-                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                             })
                             GlassMenuItem("Where I am", icon = R.drawable.ic_place, onClick = {
                                 attachMenu = false

@@ -13,6 +13,8 @@ enum class MsgType(val code: String) {
     TEXT("text"),
     VOICE("voice"),
     PHOTO("photo"),
+    /** A video, sent in pieces (see [VideoLanes]). */
+    VIDEO("video"),
     /** An automatic reply, e.g. "Riding right now, I'll call you back". */
     AUTO("auto"),
     /** Crash detected / help needed, with a location. */
@@ -49,7 +51,7 @@ data class ChatMessage(
     val type: MsgType,
     val text: String?,
     val data: JSONObject,
-    /** Local file (voice note or photo), once recorded or downloaded. */
+    /** Local file (voice note, photo or video), once recorded, converted or downloaded. */
     val media: String?,
     val state: Int,
     val createdAt: Long,
@@ -60,7 +62,7 @@ data class ChatMessage(
     val lat: Double? get() = if (data.has("lat")) data.optDouble("lat") else null
     val lng: Double? get() = if (data.has("lng")) data.optDouble("lng") else null
     /** Waiting for its file to download. */
-    val mediaPending: Boolean get() = media == null && data.has("blob")
+    val mediaPending: Boolean get() = media == null && (data.has("blob") || data.has("parts"))
 }
 
 data class Contact(
@@ -235,6 +237,12 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "chats.db", null, 1) 
         writableDatabase.update("messages", values, "id = ?", arrayOf(id))
     }
 
+    /** Changes a message's data as it is now, so two changes at about the same time both count. */
+    fun editData(id: String, media: String? = null, change: JSONObject.() -> Unit) {
+        val m = message(id) ?: return
+        updateData(id, m.data.apply(change), media)
+    }
+
     /** The latest [limit] incoming messages from [peer] you haven't seen yet, oldest first. */
     fun unseen(peer: String, limit: Int = 8): List<ChatMessage> =
         readableDatabase.rawQuery(
@@ -266,11 +274,40 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "chats.db", null, 1) 
         writableDatabase.execSQL("UPDATE contacts SET unread = 0 WHERE uid = ?", arrayOf(peer))
     }
 
-    /** Incoming messages whose file still has to be downloaded. */
+    /** Incoming messages whose file still has to be downloaded (but videos: see [pendingVideos]). */
     fun pendingMedia(): List<ChatMessage> =
         readableDatabase.rawQuery("SELECT * FROM messages WHERE outgoing = 0 AND media IS NULL AND data LIKE '%\"blob\"%'", null)
             .use { c -> buildList { while (c.moveToNext()) add(c.toMessage()) } }
-            .filter { it.mediaPending }
+            .filter { it.data.has("blob") }
+
+    /** Incoming videos that aren't (all) here yet, oldest first. */
+    fun pendingVideos(): List<ChatMessage> =
+        readableDatabase.rawQuery(
+            "SELECT * FROM messages WHERE type = 'video' AND outgoing = 0 AND media IS NULL AND data LIKE '%\"parts\"%' ORDER BY sort_at",
+            null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toMessage()) } }
+
+    /** Where in the gallery the videos you're sending come from, while they still have to be converted. */
+    fun videoSources(): Set<String> =
+        readableDatabase.rawQuery("SELECT * FROM messages WHERE type = 'video' AND outgoing = 1 AND data LIKE '%\"src\"%'", null)
+            .use { c -> buildSet { while (c.moveToNext()) add(c.toMessage().data.optString("src")) } }
+
+    /**
+     * Videos that came while this phone had a version without videos: that one kept their data
+     * under a placeholder text. True if there were any.
+     */
+    fun adoptVideos(): Boolean {
+        val values = ContentValues().apply {
+            put("type", MsgType.VIDEO.code)
+            putNull("body")
+        }
+        return writableDatabase.update(
+            "messages",
+            values,
+            "type = 'text' AND outgoing = 0 AND data LIKE '%\"parts\"%' AND data LIKE '%\"fk\"%' AND data LIKE '%\"dur\"%'",
+            null,
+        ) > 0
+    }
 
     /** All media files the history still points at (to clean up leftovers). */
     fun mediaFiles(): Set<String> =
@@ -390,8 +427,18 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "chats.db", null, 1) 
         writableDatabase.insertWithOnConflict("outbox", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    /** The next message (or receipt) to send. Videos still to be uploaded aren't in this queue. */
     fun nextOutbox(): OutboxItem? =
-        readableDatabase.rawQuery("SELECT * FROM outbox ORDER BY created_at, rowid LIMIT 1", null).use { c ->
+        outboxWhere("kind != '${Chats.KIND_VIDEO}' ORDER BY created_at, rowid LIMIT 1")
+
+    /** The next video to convert and upload. */
+    fun nextVideo(): OutboxItem? =
+        outboxWhere("kind = '${Chats.KIND_VIDEO}' ORDER BY created_at, rowid LIMIT 1")
+
+    fun outboxItem(id: String): OutboxItem? = outboxWhere("id = ?", id)
+
+    private fun outboxWhere(where: String, vararg args: String): OutboxItem? =
+        readableDatabase.rawQuery("SELECT * FROM outbox WHERE $where", args).use { c ->
             if (!c.moveToFirst()) return@use null
             OutboxItem(
                 id = c.getString(c.getColumnIndexOrThrow("id")),
@@ -404,12 +451,17 @@ class ChatDb(context: Context) : SQLiteOpenHelper(context, "chats.db", null, 1) 
             )
         }
 
-    fun outboxCount(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM outbox", null).use { c ->
-        if (c.moveToFirst()) c.getInt(0) else 0
-    }
-
     fun setOutboxBlob(id: String, blob: JSONObject?) {
         val values = ContentValues().apply { put("blob", blob?.toString()) }
+        writableDatabase.update("outbox", values, "id = ?", arrayOf(id))
+    }
+
+    /** Another piece of a video is up: it's getting somewhere, so earlier failed tries no longer count. */
+    fun saveUploaded(id: String, uploaded: JSONObject) {
+        val values = ContentValues().apply {
+            put("blob", uploaded.toString())
+            put("tries", 0)
+        }
         writableDatabase.update("outbox", values, "id = ?", arrayOf(id))
     }
 

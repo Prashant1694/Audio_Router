@@ -202,7 +202,7 @@ fun AddPeopleScreen(vm: AppViewModel, initialCode: String?, onBack: () -> Unit, 
             item { SectionHeader("Add someone") }
             item {
                 CardColumn {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.aboveKeyboard().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedTextField(
                             value = input,
                             onValueChange = { input = it.uppercase().take(40) },

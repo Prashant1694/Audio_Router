@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.audiorouter.qr.Ecc
 import com.audiorouter.qr.QrCode
+import com.google.mlkit.common.MlKitException
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -54,8 +55,17 @@ fun scanQr(context: Context, onResult: (String?) -> Unit, onError: (String) -> U
         GmsBarcodeScanning.getClient(context, options).startScan()
             .addOnSuccessListener { onResult(it.rawValue) }
             .addOnCanceledListener { onResult(null) }
-            .addOnFailureListener { onError(it.message ?: "The scanner isn't available on this phone.") }
+            .addOnFailureListener { onError(scanProblem(it)) }
     } catch (e: Exception) {
-        onError(e.message ?: "The scanner isn't available on this phone.")
+        onError(scanProblem(e))
     }
+}
+
+/** Why scanning didn't work, in plain words (Google's own are for developers), short enough for a toast. */
+private fun scanProblem(e: Exception): String = when ((e as? MlKitException)?.errorCode) {
+    // Google downloads its scanner the first time an app on this phone asks for it.
+    MlKitException.CODE_SCANNER_UNAVAILABLE, MlKitException.UNAVAILABLE -> "Google's scanner isn't ready yet. Try again in a minute."
+    MlKitException.CODE_SCANNER_CAMERA_PERMISSION_NOT_GRANTED -> "Google Play services needs the camera permission to scan."
+    MlKitException.CODE_SCANNER_GOOGLE_PLAY_SERVICES_VERSION_TOO_OLD -> "To scan, first update Google Play services."
+    else -> "The scanner isn't available on this phone."
 }

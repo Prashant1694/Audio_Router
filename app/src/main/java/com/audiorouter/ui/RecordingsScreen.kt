@@ -183,45 +183,48 @@ internal fun RecordingRow(
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
-    CardColumn(modifier.animateContentSize(Springs.spatial())) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = if (playing != null) 0.dp else 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val active = playing != null && !playing.paused
-            PlayButton(active, onPlay)
-            Column(Modifier.weight(1f)) {
-                Text(rec.peerName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${dateText(context, rec.startedAt)} · ${clockText(rec.durationMs)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            GlassIconButton(R.drawable.ic_share, "Share", size = 40.dp, level = GlassLevel.Card, onClick = onShare)
-            GlassIconButton(R.drawable.ic_delete, "Delete", size = 40.dp, level = GlassLevel.Card, onClick = onDelete)
-        }
-        if (playing != null) {
-            val total = playing.durationMs.coerceAtLeast(1)
+    CardColumn(modifier) {
+        // (Inside the card: it cuts off whatever is drawn outside it, like the card's shadow.)
+        Column(Modifier.animateContentSize(Springs.spatial())) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 6.dp, end = 16.dp, bottom = 6.dp),
+                    .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = if (playing != null) 0.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                GlassSlider(
-                    value = (playing.positionMs.toFloat() / total).coerceIn(0f, 1f),
-                    onValueChange = onSeek,
-                    range = 0f..1f,
-                    description = "Position",
-                    valueText = clockText(playing.positionMs),
-                    modifier = Modifier.weight(1f),
-                )
-                Text(clockText(playing.positionMs), style = MaterialTheme.typography.labelMedium.tabular())
+                val active = playing != null && !playing.paused
+                PlayButton(active, onPlay)
+                Column(Modifier.weight(1f)) {
+                    Text(rec.peerName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${dateText(context, rec.startedAt)} · ${clockText(rec.durationMs)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                GlassIconButton(R.drawable.ic_share, "Share", size = 40.dp, level = GlassLevel.Card, onClick = onShare)
+                GlassIconButton(R.drawable.ic_delete, "Delete", size = 40.dp, level = GlassLevel.Card, onClick = onDelete)
+            }
+            if (playing != null) {
+                val total = playing.durationMs.coerceAtLeast(1)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 16.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassSlider(
+                        value = (playing.positionMs.toFloat() / total).coerceIn(0f, 1f),
+                        onValueChange = onSeek,
+                        range = 0f..1f,
+                        description = "Position",
+                        valueText = clockText(playing.positionMs),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(clockText(playing.positionMs), style = MaterialTheme.typography.labelMedium.tabular())
+                }
             }
         }
     }

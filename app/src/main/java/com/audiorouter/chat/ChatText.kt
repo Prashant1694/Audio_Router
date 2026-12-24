@@ -4,8 +4,9 @@ package com.audiorouter.chat
 object ChatText {
     fun preview(m: ChatMessage): String = when (m.type) {
         MsgType.TEXT -> m.text.orEmpty()
-        MsgType.VOICE -> "🎤 Voice message (${duration(m.durationMs)})"
+        MsgType.VOICE -> "🎤 Voice message (${length(m.durationMs)})"
         MsgType.PHOTO -> if (m.text.isNullOrBlank()) "📷 Photo" else "📷 ${m.text}"
+        MsgType.VIDEO -> "🎥 Video (${length(m.durationMs)})"
         MsgType.AUTO -> "Auto-reply: ${m.text.orEmpty()}"
         MsgType.SOS -> "🆘 ${m.text ?: "Needs help"}"
         MsgType.ARRIVED -> "✅ ${m.text ?: "Arrived safely"}"
@@ -19,6 +20,7 @@ object ChatText {
         MsgType.TEXT, MsgType.AUTO, MsgType.SYSTEM -> m.text.orEmpty()
         MsgType.VOICE -> "a voice message"
         MsgType.PHOTO -> if (m.text.isNullOrBlank()) "a photo" else "a photo: ${m.text}"
+        MsgType.VIDEO -> "a video"
         MsgType.SOS -> "an emergency alert. ${m.text.orEmpty()}"
         MsgType.ARRIVED -> m.text ?: "arrived safely"
         MsgType.LOCATION -> "their location"
@@ -47,13 +49,18 @@ object ChatText {
         return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
     }
 
+    /** How long something is in all: like [duration], but never 0:00 for something very short. */
+    fun length(ms: Long): String = duration(if (ms in 1..999) 1000 else ms)
+
     /** Why an outgoing message wasn't sent, from its error code. */
     fun failure(code: String?): String = when (code) {
         "no_key" -> "Not sent: their app is too old for messages. They need to update Audio Router."
         "not_contact", "unknown_user" -> "Not sent: you're no longer contacts."
-        "inbox_full" -> "Not sent: their phone hasn't collected messages for a long time."
+        "inbox_full" -> "Not sent: too much is waiting for their phone. They need to open Audio Router and get it first."
         "too_large" -> "Not sent: the file is too big."
         "file_missing" -> "Not sent: the file is gone from this phone."
+        "video_failed" -> "Not sent: this phone couldn't convert the video. Tap to try again."
+        "no_space" -> "Not sent: this phone's storage is almost full. Make some room, then tap to try again."
         "gave_up" -> "Not sent after many tries. Tap to try again."
         else -> "Not sent. Tap to try again."
     }

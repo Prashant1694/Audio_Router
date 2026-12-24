@@ -119,13 +119,24 @@ class Account(context: Context) {
     }
 
     /**
-     * At app start: tells the server where to ring this phone (it can change), this install's
-     * public key, and that we're still around.
+     * Tells the server where to ring this phone (it can change, and the server forgets an address
+     * that didn't work), this install's public key, and that we're still around. [gapMs]: only if
+     * the last time is longer ago. Main thread.
      */
-    suspend fun refreshDevice() {
+    suspend fun refreshDevice(gapMs: Long = 0) {
         if (!isSignedIn) return
-        withPushToken { Graph.server.updateMe(null, it, publicKey).also(::saveCode) }
+        val now = SystemClock.elapsedRealtime()
+        if (refreshedAt != 0L && now - refreshedAt < gapMs) return
+        refreshedAt = now
+        try {
+            withPushToken { Graph.server.updateMe(null, it, publicKey).also(::saveCode) }
+        } catch (e: Exception) {
+            refreshedAt = 0 // the next time the app is opened
+            throw e
+        }
     }
+
+    private var refreshedAt = 0L
 
     /** Shows (or stops showing) "riding" to your contacts. */
     suspend fun setStatus(riding: Boolean) {

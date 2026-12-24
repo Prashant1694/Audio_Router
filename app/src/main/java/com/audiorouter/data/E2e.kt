@@ -141,20 +141,34 @@ object E2e {
     /** A file's key: 32 random bytes, base64url, sent inside the sealed message. */
     fun newFileKey(): String = b64(ByteArray(32).also(random::nextBytes))
 
-    fun sealFile(fileKey: String, plain: ByteArray): ByteArray {
+    fun sealFile(fileKey: String, plain: ByteArray): ByteArray = sealBytes(fileKey, plain, FILE_AAD)
+
+    fun openFile(fileKey: String, sealed: ByteArray): ByteArray = openBytes(fileKey, sealed, FILE_AAD)
+
+    /**
+     * Piece [index] of a file sent in [count] pieces (a video). Its place is bound in, so pieces
+     * can't be swapped, repeated or left out on the way.
+     */
+    fun sealPart(fileKey: String, plain: ByteArray, index: Int, count: Int): ByteArray =
+        sealBytes(fileKey, plain, partAad(index, count))
+
+    fun openPart(fileKey: String, sealed: ByteArray, index: Int, count: Int): ByteArray =
+        openBytes(fileKey, sealed, partAad(index, count))
+
+    private fun sealBytes(fileKey: String, plain: ByteArray, context: ByteArray): ByteArray {
         val iv = ByteArray(IV_BYTES).also(random::nextBytes)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(unb64(fileKey), "AES"), GCMParameterSpec(TAG_BITS, iv))
-        cipher.updateAAD(FILE_AAD)
+        cipher.updateAAD(context)
         return iv + cipher.doFinal(plain)
     }
 
-    fun openFile(fileKey: String, sealed: ByteArray): ByteArray {
+    private fun openBytes(fileKey: String, sealed: ByteArray, context: ByteArray): ByteArray {
         if (sealed.size < IV_BYTES + TAG_BITS / 8) throw OpenError("file too short")
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(unb64(fileKey), "AES"), GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
-            cipher.updateAAD(FILE_AAD)
+            cipher.updateAAD(context)
             cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
         } catch (e: java.security.GeneralSecurityException) {
             throw OpenError("couldn't decrypt the file (${e.javaClass.simpleName})")
@@ -166,6 +180,8 @@ object E2e {
     // ---------------------------------------------------------------- helpers
 
     private val FILE_AAD = "audio-router file v1".toByteArray()
+
+    private fun partAad(index: Int, count: Int): ByteArray = "audio-router file v1 part $index of $count".toByteArray()
 
     private fun pairKey(mine: PrivateKey, theirs: PublicKey, info: String): ByteArray {
         val agreement = KeyAgreement.getInstance("ECDH")

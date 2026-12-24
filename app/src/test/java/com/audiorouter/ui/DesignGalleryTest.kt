@@ -9,6 +9,7 @@ import android.graphics.Shader
 import android.media.AudioDeviceInfo
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,7 @@ import com.audiorouter.chat.ChatSummary
 import com.audiorouter.chat.Contact
 import com.audiorouter.chat.MsgState
 import com.audiorouter.chat.MsgType
+import com.audiorouter.chat.VideoLanes
 import com.audiorouter.data.RoomView
 import com.audiorouter.ride.HelpAlert
 import com.audiorouter.ride.RideState
@@ -70,7 +72,10 @@ import com.audiorouter.ui.theme.avatarColor
 import com.github.takahirom.roborazzi.RoborazziComposeOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.size
+import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -80,6 +85,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.util.ReflectionHelpers
 
 /**
  * Renders the app's design to PNG files (app/build/outputs/roborazzi), to look at on the computer.
@@ -121,6 +127,16 @@ class DesignGalleryTest {
     @Test
     fun chatDark() = shot("chat_dark") { Chat(Appearance(ColorChoice.VIOLET, DarkMode.DARK)) }
 
+    /** Videos: here and ready to play, waiting to be fetched, being sent, waiting for a connection. */
+    @Test
+    fun chatVideos() {
+        Graph.init(RuntimeEnvironment.getApplication())
+        ReflectionHelpers.getField<MutableStateFlow<Map<String, VideoLanes.Progress>>>(Graph.chats.videos, "_progress").value =
+            mapOf("v3" to VideoLanes.Progress(VideoLanes.Stage.SENDING, 0.42f))
+        val messages = Samples.videos(Graph.chats.mediaDir)
+        shot("chat_videos") { Chat(Appearance(ColorChoice.OCEAN, DarkMode.LIGHT), messages) }
+    }
+
     @Test
     fun callIncoming() = shot("call_incoming") {
         Call(
@@ -147,6 +163,25 @@ class DesignGalleryTest {
                 connectedAt = SystemClock.elapsedRealtime() - 83_000,
                 quality = CallQuality(rttMs = 48, relayed = false, lossPercent = 0.4, jitterBufferMs = 60),
                 peerRiding = true,
+            ),
+        )
+    }
+
+    /** With something more to say, the caller's picture makes room: the buttons stay on the screen. */
+    @Test
+    fun callNotice() = shot("call_notice") {
+        Call(
+            CallState(
+                callId = "c3",
+                peerId = "a",
+                peerName = "Aarav Sharma",
+                direction = CallDirection.OUTGOING,
+                phase = CallPhase.ACTIVE,
+                connectedAt = SystemClock.elapsedRealtime() - 83_000,
+                quality = CallQuality(rttMs = 48, relayed = false, lossPercent = 0.4, jitterBufferMs = 60),
+                peerControls = true,
+                peerRiding = true,
+                notice = "Aarav Sharma didn't agree to recording the call.",
             ),
         )
     }
@@ -497,7 +532,7 @@ class DesignGalleryTest {
     }
 
     @Composable
-    private fun Chat(appearance: Appearance) {
+    private fun Chat(appearance: Appearance, messages: List<ChatMessage> = Samples.conversation) {
         Graph.init(RuntimeEnvironment.getApplication())
         val name = "Meera Iyer"
         AudioRouterTheme(appearance) {
@@ -506,7 +541,7 @@ class DesignGalleryTest {
                     topBar = { ChatTopBar(Samples.meera, name, onBack = {}, onOpenContact = {}, onCall = {}, callEnabled = true) {} },
                     bottomBar = { Composer(peer = "b", enabled = true, inCall = false) },
                 ) { padding ->
-                    MessageList(Samples.conversation, name, padding, rememberLazyListState(), onOpenPhoto = {}, onCallBack = {})
+                    MessageList(messages, name, padding, rememberLazyListState(), onOpen = {}, onCallBack = {})
                 }
             }
         }
@@ -628,6 +663,12 @@ private object Samples {
 
     /** A sunset-coloured stand-in photo, written to a temporary file. */
     private fun samplePhoto(): String {
+        val file = File.createTempFile("photo", ".jpg")
+        file.outputStream().use { sampleBitmap().compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        return file.absolutePath
+    }
+
+    private fun sampleBitmap(): Bitmap {
         val bitmap = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint().apply {
@@ -639,9 +680,32 @@ private object Samples {
         canvas.drawRect(0f, 470f, 800f, 600f, paint)
         paint.color = 0xFFFFD48A.toInt()
         canvas.drawCircle(560f, 400f, 70f, paint)
-        val file = File.createTempFile("photo", ".jpg")
-        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        return file.absolutePath
+        return bitmap
+    }
+
+    fun videos(folder: File): List<ChatMessage> {
+        val still = sampleBitmap()
+        fun picture(name: String) = File(folder, name).outputStream().use { still.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        val tiny = ByteArrayOutputStream().also { Bitmap.createScaledBitmap(still, 40, 30, true).compress(Bitmap.CompressFormat.JPEG, 50, it) }
+        val shape = { JSONObject().put("w", 1280).put("h", 720) }
+        picture("v1.jpg")
+        picture("v3.jpg")
+        picture("v4.jpg")
+        val here = File(folder, "v1.mp4").apply { writeBytes(ByteArray(16)) }
+        return listOf(
+            chatMessage("v0", MsgType.TEXT, false, 30, "Look at this road!"),
+            chatMessage("v1", MsgType.VIDEO, false, 29, data = shape().put("dur", 34_000), media = here.absolutePath),
+            chatMessage(
+                "v2",
+                MsgType.VIDEO,
+                false,
+                28,
+                data = shape().put("dur", 95_000).put("size", 21_400_000).put("parts", JSONArray(listOf("p1"))).put("fk", "k")
+                    .put("th", Base64.encodeToString(tiny.toByteArray(), Base64.NO_WRAP)),
+            ),
+            chatMessage("v3", MsgType.VIDEO, true, 5, data = shape().put("dur", 12_000).put("src", "s"), state = MsgState.PENDING),
+            chatMessage("v4", MsgType.VIDEO, true, 4, data = shape().put("dur", 8_000).put("src", "s"), state = MsgState.PENDING),
+        )
     }
 
     val conversation: List<ChatMessage> by lazy {
